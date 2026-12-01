@@ -734,41 +734,13 @@ function parseBlocks(lines) {
 }
 
 /**
- * Estimates the rendered vertical height of a Markdown document in pixels,
- * based on its parsed block structure, column width, and typography metrics.
- * Prevents bottom clipping in offset-scrolled preview containers.
- *
- * @param {string | null | undefined} source - Markdown source text.
- * @param {number} [viewportWidth=800] - Available viewport width in pixels.
- * @returns {number} Estimated content height in pixels.
- */
-export function estimateMarkdownHeight(source, viewportWidth = 800) {
-  if (typeof source !== "string" || !source.trim()) return 0;
-  const blocks = parseMarkdownBlocks(source);
-  if (!blocks.length) return 0;
-
-  // Max readable column width is 880px; subtract horizontal container padding (32 * 2 = 64px)
-  const contentWidth = Math.min(880, Math.max(280, (viewportWidth || 800) - 64));
-  let total = 48; // Base container padding: pt(24) + pb(24)
-
-  for (let i = 0; i < blocks.length; i++) {
-    if (i > 0) total += 16; // Block vertical gap: gap(16)
-    total += estimateBlockHeight(blocks[i], contentWidth);
-  }
-
-  // 1.35x safety multiplier to absorb UI zoom (e.g. 1.1x zoom + font variations)
-  // plus 160px clearance buffer so trailing content can always be scrolled fully into view
-  return Math.round(total * 1.35) + 160;
-}
-
-/**
  * Estimates the rendered pixel height of a single Markdown block.
  *
  * @param {MarkdownBlock} block
  * @param {number} width - Available content width for text wrapping.
  * @returns {number}
  */
-function estimateBlockHeight(block, width) {
+export function estimateBlockHeight(block, width) {
   if (!block) return 0;
   switch (block.type) {
     case "heading": {

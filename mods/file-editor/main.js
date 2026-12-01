@@ -92,7 +92,6 @@ import {
   isEmptyPane,
   findTargetEmptyPane,
   planFilePlacement,
-  estimateMarkdownHeight,
   buildSplitPaneRequest,
   isTabSplit,
   resolveFilesMenuPosition,
@@ -147,7 +146,9 @@ import { Minimap } from "./minimap.js";
 import { EditorOverlay } from "./editor-overlay.js";
 import { TabSyntax } from "./syntax.js";
 import { highlightPolicy } from "./highlight-cost.js";
-import { renderMarkdownDocument } from "./markdown-view.js";
+import { mergeSyntaxRanges } from "./syntax-overlay-logic.js";
+import { MARKDOWN_MAX_WIDTH, MARKDOWN_PADDING_X, MarkdownLayout } from "./markdown-layout.js";
+import { renderMarkdownPiece } from "./markdown-view.js";
 import { editorPosition, planLineEdit } from "./editor-shortcuts.js";
 import {
   parseDelimitedText,
@@ -165,6 +166,8 @@ const fileTabStates = new Map();
  * File keys with unsaved editor edits. Kept outside the bounded LRU cache so
  * a dirty tab cannot be evicted and then overwritten by a Files-pane replace.
  */
+/** Longer Markdown is parsed on a timer, because a render has little time. */
+const MARKDOWN_RENDER_CHARS = 20_000;
 /** Files whose colors the user chose by hand: true for on, false for off. */
 const colorChoices = new Map();
 const dirtyFileKeys = new Set();
@@ -645,6 +648,7 @@ export default class FileEditor extends View {
     const requestedMode = typeof p.viewMode === "string" ? p.viewMode : (cached?.viewMode ?? null);
     this.viewMode = defaultViewMode(this.file, requestedMode);
 
+    this.markdown = new MarkdownLayout();
     this.overlay = new EditorOverlay(this);
     this.overlay.start(cx);
     this.minimap = new Minimap(this);
@@ -1429,6 +1433,11 @@ export default class FileEditor extends View {
     }
     this.preparedText = current;
     this.updateCachedTabState({ dirty: newDirty, lineCount: newLineCount, preparedText: current });
+    if (!this.editorInputs?.colored) {
+      this.overlay.sync();
+      this.updateSyntax(cx);
+      notifyNeeded = true;
+    }
     if (this.find?.open) {
       this.refreshFindMatches(cx, false, { select: false });
       notifyNeeded = true;
@@ -3156,7 +3165,19 @@ export default class FileEditor extends View {
   }
 
   /**
-   * Renders the Markdown preview as a GitHub-style document, centered in a readable column.
+   * Lays out the Markdown preview outside a render when parsing it is slow.
+   *
+   * @returns {boolean} Whether the preview changed.
+   */
+  prepareMarkdown() {
+    const source = this.preparedText ?? "";
+    if (!this.isMarkdown || this.markdown.source === source) return false;
+    this.markdown.setSource(source);
+    return true;
+  }
+
+  /**
+   * Renders the part of the Markdown preview that is on screen.
    *
    * @param {Record<string, string>} t
    * @returns {import("gpui-kit").Element}
@@ -3164,24 +3185,59 @@ export default class FileEditor extends View {
   renderMarkdownView(t) {
     const codeFont = settings()?.font_family ?? null;
     const mdId = fileElementId("file-editor-markdown", this.fileKey);
-    const viewportHeight = this.tabViewport?.height || 600;
-    const viewportWidth = this.tabViewport?.width || 800;
+    const layout = this.markdown;
+    if ((this.preparedText ?? "").length <= MARKDOWN_RENDER_CHARS) this.prepareMarkdown();
+    const viewportHeight = this.mdSize?.height || this.tabViewport?.height || 600;
+    const viewportWidth = this.mdSize?.width || this.tabViewport?.width || 800;
+    layout.setWidth(viewportWidth);
     const bottomPadding = Math.max(160, Math.round(viewportHeight * 0.4));
-    const estContentHeight = Math.max(
-      viewportHeight,
-      estimateMarkdownHeight(this.preparedText ?? "", viewportWidth) + bottomPadding
-    );
-    const maxScroll = Math.max(0, estContentHeight - viewportHeight);
-    if (this.preparedText && !this.loading) {
-      this.mdScrollY = Math.max(0, Math.min(maxScroll, this.mdScrollY || 0));
+    const contentHeight = layout.height + bottomPadding;
+    const maxScroll = Math.max(0, contentHeight - viewportHeight);
+    const loaded = layout.source !== null && layout.source === (this.preparedText ?? "") && !this.loading;
+    const scrollY = Math.max(0, Math.min(maxScroll, this.mdScrollY || 0));
+    if (this.preparedText && loaded) this.mdScrollY = scrollY;
+
+    const ctx = { t, codeFont, idPrefix: `md-${mdId}` };
+    const tops = layout.layout();
+    const [first, last] = layout.range(scrollY, viewportHeight);
+    const pieces = [];
+    for (let i = first; i < last; i += 1) {
+      pieces.push(
+        div()
+          .absolute()
+          .top(tops[i] - scrollY)
+          .left(MARKDOWN_PADDING_X)
+          .right(MARKDOWN_PADDING_X)
+          .child(
+            h_flex()
+              .w_full()
+              .justify_center()
+              .items_start()
+              .child(
+                div()
+                  .id(`${mdId}-piece-${i}`)
+                  .w_full()
+                  .max_w(MARKDOWN_MAX_WIDTH)
+                  .on_size_change((size, cx) => this.measureMarkdown(layout, i, size.height, cx))
+                  .child(renderMarkdownPiece(layout.pieces[i].block, ctx, i))
+              )
+          )
+      );
     }
 
     return div()
+      .id(`${mdId}-pane`)
       .relative()
       .size_full()
       .flex_1()
       .min_h(0)
       .overflow_hidden()
+      .bg(t.background)
+      .on_size_change((size, cx) => {
+        const zoom = Number(settings()?.zoom) || 1;
+        this.mdSize = { width: size.width / zoom, height: size.height / zoom };
+        cx.notify();
+      })
       .on_scroll_wheel((event, cx) => {
         const delta =
           event.delta?.y !== 0 && event.delta?.y !== undefined
@@ -3190,37 +3246,18 @@ export default class FileEditor extends View {
               ? event.delta_lines.y * 24
               : 0;
         if (delta === 0) return;
-        const next = Math.max(0, Math.min(maxScroll, (this.mdScrollY || 0) - delta));
+        const limit = Math.max(0, layout.height + bottomPadding - viewportHeight);
+        const next = Math.max(0, Math.min(limit, (this.mdScrollY || 0) - delta));
         if (next !== this.mdScrollY) {
           this.mdScrollY = next;
-          this.updateCachedTabState();
+          this.rememberMarkdownScroll(cx);
           cx.notify();
         }
       })
-      .child(
-        v_flex()
-          .relative()
-          .top(-this.mdScrollY)
-          .w_full()
-          .bg(t.background)
-          .px(32)
-          .pt(24)
-          .pb(bottomPadding)
-          .child(
-            v_flex()
-              .w_full()
-              .items_center()
-              .child(
-                div()
-                  .w_full()
-                  .max_w(880)
-                  .child(renderMarkdownDocument(this.preparedText ?? "", { t, codeFont, idPrefix: `md-${mdId}` }))
-              )
-          )
-      )
+      .children(pieces)
       .when(maxScroll > 0, (e) => {
-        const thumbH = Math.max(28, Math.round((viewportHeight / estContentHeight) * viewportHeight));
-        const thumbTop = Math.round((this.mdScrollY / maxScroll) * (viewportHeight - thumbH));
+        const thumbH = Math.max(28, Math.round((viewportHeight / contentHeight) * viewportHeight));
+        const thumbTop = Math.round((scrollY / maxScroll) * (viewportHeight - thumbH));
         return e.child(
           div()
             .absolute()
@@ -3233,6 +3270,25 @@ export default class FileEditor extends View {
             .opacity(0.6)
         );
       });
+  }
+
+  /** Replaces a piece's estimated height, keeping what is on screen in place. */
+  measureMarkdown(layout, index, height, cx) {
+    const zoom = Number(settings()?.zoom) || 1;
+    const shift = layout.measure(index, height / zoom, this.mdScrollY || 0);
+    if (shift === null) return;
+    this.mdScrollY = (this.mdScrollY || 0) + shift;
+    cx.notify();
+  }
+
+  /** Saves the scroll position once the wheel rests. */
+  rememberMarkdownScroll(cx) {
+    if (this.mdScrollSaving) return;
+    this.mdScrollSaving = true;
+    cx.timer.after(200, () => {
+      this.mdScrollSaving = false;
+      this.updateCachedTabState();
+    });
   }
 
   /**
@@ -3612,11 +3668,13 @@ export default class FileEditor extends View {
     cx.notify();
   }
 
-  /** Keeps the minimap's colors current while it shows. */
+  /** Keeps the syntax document current for the visible editor lines and minimap. */
   updateSyntax(cx) {
     const range = () => {
       if (this.closed || !this.showsCodeView() || this.preparedText === null || this.isBinary) return null;
-      return this.minimap.shown ? this.minimap.lineRange : null;
+      const editorRange = !this.editorInputs?.colored ? this.overlay.visibleRange : null;
+      const minimapRange = this.minimap.shown ? this.minimap.lineRange : null;
+      return mergeSyntaxRanges(editorRange, minimapRange);
     };
     if (range()) this.syntax.update(this.preparedText, detectLanguage(this.file).language, range, cx);
   }

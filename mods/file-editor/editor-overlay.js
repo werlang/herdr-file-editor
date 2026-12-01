@@ -41,7 +41,8 @@ export class EditorOverlay {
 
   start(cx) {
     cx.timer.every(POLL_MS, (timerCx) => {
-      if (!this.view.closed && this.view.showsCodeView() && this.sync()) timerCx.notify();
+      if (this.view.closed) return;
+      if (this.view.showsCodeView() ? this.sync() : this.view.prepareMarkdown()) timerCx.notify();
     });
   }
 

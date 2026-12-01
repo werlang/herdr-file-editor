@@ -7,7 +7,6 @@
 
 import { div } from "gpui-kit";
 import { v_flex, h_flex, TextView } from "gpui-base";
-import { parseMarkdownBlocks } from "./file-logic.js";
 
 /** Font sizes for h1..h6, following GitHub's 2em/1.5em/1.25em/1em/0.875em/0.85em scale on a 16px body. */
 const HEADING_SIZE = { 1: 32, 2: 24, 3: 20, 4: 16, 5: 14, 6: 13.6 };
@@ -17,15 +16,16 @@ const BODY_SIZE = 16;
 const BODY_LINE = "24px";
 
 /**
- * Renders Markdown source as a GitHub-style document.
+ * Renders one piece of a document (see `markdown-layout.js`).
  *
- * @param {string} source
+ * @param {import("./file-logic.js").MarkdownBlock} block
  * @param {{ t: Record<string, string>, codeFont: string | null, idPrefix: string }} ctx
  *   `t` is the theme; `codeFont` the editor font for code; `idPrefix` keeps TextView ids unique.
+ * @param {number} index
  * @returns {import("gpui-kit").Element}
  */
-export function renderMarkdownDocument(source, ctx) {
-  return renderBlocks(parseMarkdownBlocks(source), ctx, ctx.idPrefix, 16);
+export function renderMarkdownPiece(block, ctx, index) {
+  return renderBlock(block, ctx, `${ctx.idPrefix}.${index}`);
 }
 
 /**
@@ -122,9 +122,11 @@ function renderCode(block, ctx) {
   const lines = block.text.split("\n");
   return div()
     .w_full()
-    .rounded(6)
+    .when(!block.part, (e) => e.rounded(6))
     .bg(ctx.t.raised)
-    .p(16)
+    .px(16)
+    .when(block.part?.first !== false, (e) => e.pt(16))
+    .when(block.part?.last !== false, (e) => e.pb(16))
     .overflow_x_scroll()
     .child(
       v_flex()
@@ -267,10 +269,11 @@ function renderTable(block, ctx, path) {
       v_flex()
         .min_w(360)
         .border_1()
+        .when(block.part?.last === false, (e) => e.border_b(0))
         .border_color(ctx.t.border)
-        .rounded(6)
+        .when(!block.part, (e) => e.rounded(6))
         .overflow_hidden()
-        .child(renderRow(block.header, 0, true))
+        .when(block.part?.first !== false, (e) => e.child(renderRow(block.header, 0, true)))
         .children(block.rows.map((cells, r) => renderRow(cells, r + 1, false)))
     );
 }
