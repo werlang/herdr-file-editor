@@ -114,6 +114,10 @@ export class EditorOverlay {
     this.scroll.reveal(minimapLineAt(this.model, range.start), "set", this.caretX(range.start));
   }
 
+  lineAt(offset) {
+    return minimapLineAt(this.model, offset);
+  }
+
   placeCaret(line) {
     const offset = minimapLineOffset(this.model, line);
     this.select({ start: offset, end: offset });
@@ -199,7 +203,7 @@ export class EditorOverlay {
     }
     // The fold column hides rows, which nothing reports.
     const line = this.model?.lines[Math.floor((at.y + scroll.y) / scroll.lineHeight)] ?? "";
-    if (at.x >= scroll.gutter - 24 && at.x < scroll.gutter - 6 && line.includes("{")) scroll.folded = true;
+    if (at.x >= scroll.gutter - 24 && at.x < scroll.gutter - 6 && line.includes("{") && this.view.editorInputs?.colored) scroll.folded = true;
     this.pressed = true;
   }
 

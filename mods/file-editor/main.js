@@ -146,6 +146,7 @@ import {
 import { Minimap } from "./minimap.js";
 import { EditorOverlay } from "./editor-overlay.js";
 import { TabSyntax } from "./syntax.js";
+import { highlightPolicy } from "./highlight-cost.js";
 import { renderMarkdownDocument } from "./markdown-view.js";
 import { editorPosition, planLineEdit } from "./editor-shortcuts.js";
 import {
@@ -164,6 +165,8 @@ const fileTabStates = new Map();
  * File keys with unsaved editor edits. Kept outside the bounded LRU cache so
  * a dirty tab cannot be evicted and then overwritten by a Files-pane replace.
  */
+/** Files whose colors the user chose by hand: true for on, false for off. */
+const colorChoices = new Map();
 const dirtyFileKeys = new Set();
 
 /** Max number of file editor instances to retain in the LRU cache. */
@@ -1108,7 +1111,7 @@ export default class FileEditor extends View {
       const syntax = buildSyntaxTheme(theme());
 
       if (!this.code || this.editorInputsChanged(syntax, appSettings)) {
-        this.rebuildEditor();
+        this.ensureEditor(cx);
         changed = true;
       }
     }
@@ -1190,11 +1193,17 @@ export default class FileEditor extends View {
               // Current editor already has the latest text; do not rebuild to preserve cursor and focus.
             } else if (this.code && !hadUnsavedEdits) {
               // External disk change while not dirty: update buffer in place without recreating EditorState.
-              this.code.set_value(this.preparedText);
+              if (this.editorInputs?.colored && !this.colorsOn()) this.rebuildEditor(true);
+              else this.code.set_value(this.preparedText);
               this.overlay.textReplaced();
             } else if (!this.code) {
-              this.rebuildEditor();
+              this.ensureEditor(cx);
             }
+          } else if (this.code && !this.dirty && this.code.value() !== this.preparedText) {
+            // Code view must not come back with the text from before this change.
+            this.code.release();
+            this.code = null;
+            this.editorInputs = null;
           }
           if (this.find?.open) this.refreshFindMatches(cx, false);
           this.updateCachedTabState();
@@ -1270,6 +1279,63 @@ export default class FileEditor extends View {
     });
   }
 
+  /** "on", "ask" or "off": whether the native editor may color this file. */
+  colorPolicy() {
+    return highlightPolicy(detectLanguage(this.file).language, (this.preparedText ?? "").length);
+  }
+
+  colorsOn() {
+    const policy = this.colorPolicy();
+    return policy !== "off" && (colorChoices.get(this.fileKey) ?? policy === "on");
+  }
+
+  toggleColors(cx) {
+    colorChoices.set(this.fileKey, !(this.editorInputs?.colored ?? this.colorsOn()));
+    this.ensureEditor(cx, () => this.focusEditor(cx));
+    cx.notify();
+  }
+
+  /**
+   * Builds the native editor in a turn of its own. Every turn but a render may
+   * last 500 ms, counted from its first check, so a long native call is safe only
+   * in a turn that does next to nothing else.
+   *
+   * @param {import("gpui-kit").ViewContext} cx
+   * @param {(cx: any) => void} [then]
+   */
+  ensureEditor(cx, then) {
+    if (then) this.editorReady = then;
+    if (this.editorPending) return;
+    this.editorPending = true;
+    cx.spawn(async (taskCx) => {
+      await taskCx.sleep(1);
+      this.editorPending = false;
+      if (this.closed) return;
+      const old = this.code;
+      const range = old?.selected_range?.();
+      const top = Math.round(this.overlay.scroll.y / this.overlay.scroll.lineHeight);
+      this.rebuildEditor();
+      await taskCx.sleep(1);
+      if (this.closed) return;
+      const ready = this.editorReady;
+      this.editorReady = null;
+      taskCx.notify();
+      if (!this.code) return;
+      if (old && old !== this.code && range) {
+        await taskCx.sleep(100);
+        if (this.closed || !this.code) return;
+        this.overlay.restoreTop(top);
+        await taskCx.sleep(30);
+        if (this.closed || !this.code) return;
+        if (this.overlay.scroll.isRowVisible(this.overlay.lineAt(range.start))) this.overlay.select(range);
+      }
+      ready?.(taskCx);
+      if (this.findMovePending && this.find?.open) this.scrollToCurrentFindMatch(taskCx);
+      this.findMovePending = false;
+      taskCx.notify();
+    });
+  }
+
   /**
    * Recreates the EditorState instance outside render() to preserve GPUI invariants.
    * Reuses the current EditorState when its inputs are unchanged, preserving scroll/selection/fold state across identical reloads.
@@ -1303,8 +1369,12 @@ export default class FileEditor extends View {
     this.code?.release();
     this.code = null;
 
+    // A build the host cut short must not be tried again in the same way.
+    if (this.coloring) colorChoices.set(this.fileKey, false);
+    const colored = this.colorsOn();
+    this.coloring = colored;
     this.code = EditorState.new({
-      language,
+      language: colored ? language : "",
       value: editorValue,
       readonly: this.isReadonly(),
       line_numbers: true,
@@ -1314,8 +1384,10 @@ export default class FileEditor extends View {
       font_size: 13,
       syntax,
     });
+    this.coloring = false;
     this.editorInputs = {
       file: this.file,
+      colored,
       wrap: this.wrap,
       font: appSettings.font_family,
       syntax: JSON.stringify(syntax),
@@ -1586,6 +1658,7 @@ export default class FileEditor extends View {
     if (!prev) return true;
     return (
       prev.file !== this.file ||
+      (colorChoices.has(this.fileKey) && prev.colored !== this.colorsOn()) ||
       prev.wrap !== this.wrap ||
       prev.font !== appSettings.font_family ||
       prev.syntax !== JSON.stringify(syntax)
@@ -1626,7 +1699,12 @@ export default class FileEditor extends View {
     this.explicitWrap = true;
     setShared("file-editor.wrap", wrap);
     this.updateCachedTabState({ wrap });
-    this.rebuildEditor();
+    // In place: rebuilding would color the file again and lose undo.
+    if (this.code && this.editorInputs) {
+      this.code.set_soft_wrap(wrap);
+      this.editorInputs = { ...this.editorInputs, wrap };
+      this.updateCachedTabState({ editorInputs: this.editorInputs });
+    }
     cx.notify();
     this.focusEditor(cx);
   }
@@ -1658,10 +1736,8 @@ export default class FileEditor extends View {
     }
     this.viewMode = mode;
     if (mode === "code") {
-      if (!this.code) {
-        this.rebuildEditor();
-      }
-      if (options.focus !== false) this.focusEditor(cx);
+      if (!this.code) this.ensureEditor(cx, options.focus !== false ? () => this.focusEditor(cx) : undefined);
+      else if (options.focus !== false) this.focusEditor(cx);
     } else if (mode === "preview" && this.isSvg && !this.imageSrc && !this.imageLoading) {
       this.loadImage(cx);
     }
@@ -2176,6 +2252,30 @@ export default class FileEditor extends View {
                 .child(svg("mods/file-editor/wrap.svg").size(12))
             )
           )
+          .when(isCodeView && this.colorPolicy() === "ask" && Boolean(this.code), (e) => {
+            const on = this.editorInputs?.colored === true;
+            return e.child(
+              h_flex()
+                .id("file-editor-colors")
+                .flex_none()
+                .h(24)
+                .px(6)
+                .items_center()
+                .rounded(4)
+                .cursor_pointer()
+                .text_size(10)
+                .when(on, (btn) => btn.bg(t.selected).text_color(t.foreground))
+                .when(!on, (btn) => btn.text_color(t.dim))
+                .hover((s) => s.bg(on ? t.selected : t.hover))
+                .tooltip(
+                  on
+                    ? "Turn syntax colors off to type faster"
+                    : "Syntax colors are off because they would slow typing in a file this large. Click to turn them on"
+                )
+                .on_click((_e, cx) => this.toggleColors(cx))
+                .child(on ? "Colors on" : "Colors off")
+            );
+          })
           .when(isCodeView, (e) => {
             const on = this.minimap.enabled;
             return e.child(
@@ -3170,7 +3270,7 @@ export default class FileEditor extends View {
         div()
           .text_size(12)
           .text_color(t.dim)
-          .child(this.loading ? "Loading file…" : "No content")
+          .child(this.loading || this.preparedText ? "Loading file…" : "No content")
       );
   }
 
@@ -3190,7 +3290,10 @@ export default class FileEditor extends View {
   openGotoLine(cx) {
     if (this.closed || this.gotoLineOpen || this.loading || this.fileError || this.isBinary || this.isImage || this.isXlsx) return;
     if (this.hasPreviewToggle() && this.viewMode !== "code") this.setViewMode("code", cx, { focus: false });
-    if (typeof this.code?.set_selected_range !== "function") return;
+    if (!this.code) {
+      if (this.preparedText !== null) this.ensureEditor(cx, (readyCx) => this.openGotoLine(readyCx));
+      return;
+    }
     this.closeFind(cx, { focus: false });
     if (!this.gotoLineInput) {
       this.gotoLineInput = InputState.new({ placeholder: "Line or line:column" });
@@ -3423,7 +3526,7 @@ export default class FileEditor extends View {
     if (hasPreview && this.viewMode !== "code") {
       this.setViewMode("code", cx, { focus: false });
     }
-    if (!this.code && this.preparedText !== null && !this.isBinary) this.rebuildEditor();
+    if (!this.code && this.preparedText !== null && !this.isBinary) this.ensureEditor(cx);
     if (typeof options.query === "string") {
       this.find.query = options.query;
       this.findInput.set_value(options.query);
@@ -3589,7 +3692,9 @@ export default class FileEditor extends View {
    */
   scrollToCurrentFindMatch(cx) {
     const match = this.find?.matches?.[this.find.current];
-    if (match && this.find.open && this.code) this.overlay.showMatch(match, cx);
+    if (!match || !this.find.open) return;
+    if (this.code) this.overlay.showMatch(match, cx);
+    else this.findMovePending = true;
   }
 
   /**

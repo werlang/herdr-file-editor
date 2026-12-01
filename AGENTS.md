@@ -95,6 +95,7 @@ Herdr's native `Editor` highlights with syntect. The minimap must match it, so i
 
 - **No `null` or `undefined` in `.child()`**: Re-rendering aborts with an error banner if null/undefined is passed to `.child()`. Always use `.when(cond, el => el.child(...))`.
 - **No sync `cx` across `await`**: Event handler `cx` is valid only during synchronous delivery. Wrap all async tasks in `cx.spawn(async (cx) => ...)` and use the `AsyncContext`.
+- **Native highlighting is slow**: Herdr reparses the whole file on `EditorState.new`, `set_value` and every edit (about 10 µs per character, on the UI thread). `highlight-cost.js` turns it off for files where a keystroke would take over 300 ms, with a `Colors` toolbar button to override. Never build an editor in an event handler: use `ensureEditor`, which gives it a turn of its own. Renders are aborted after 50 ms and every other turn, tasks included, after 500 ms.
 - **Never call `EditorState.new` inside `render()`**: Editor instances must be created or updated outside `render()` (in `loadFile` or event handlers). Always call `this.code?.release()` before recreating or in `async close(_cx)`.
 - **Watch tokens**: Always use a per-loop `watchToken = {}` so changing directories or files invalidates stale watchers. Clear `watched` and `watchToken` in `close(_cx)` or when switching context.
 

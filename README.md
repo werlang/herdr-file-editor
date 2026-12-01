@@ -156,6 +156,7 @@ None of these are required.
 ## Limits
 
 - Files over 400,000 characters open cut short and read-only. Spreadsheets show up to 2,000 rows and 100 columns. Workbooks are read-only, and very large ones (about 6 MB and up) and legacy `.xls` files can't be previewed.
+- Colors start off in large files (about 25,000 characters of JavaScript, more or less in other languages), because Herdr recolors the whole file on every keystroke. The **Colors** button turns them on, at the cost of slower typing. The minimap stays colored. Without colors there is no folding.
 - TypeScript and JSX are colored as JavaScript, SCSS and Less as CSS, TOML as YAML. Swift, Kotlin, Dockerfile and CMake are plain text.
 - Search stops at 2,000 matches or 200 files. Replace in files skips files of 1 MiB or more and files that aren't valid UTF-8.
 - Match boxes and the minimap slider rely on lines being rows. Both hide when long lines wrap, and the boxes also hide after you use a fold arrow. Stepping through matches still works.

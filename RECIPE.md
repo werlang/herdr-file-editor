@@ -86,6 +86,7 @@ Inside any Herdr sidebar, split pane, or dedicated tab:
 ## Watch out
 
 - Keep the mod name `file-editor` stable because assets are loaded from `mods/file-editor/*.svg`.
+- Native highlighting reparses the whole file on every edit. Leave `language` empty for large files, and build the editor in a task turn of its own: a turn over 500 ms (a render over 50 ms) is aborted halfway.
 - `EditorState.new` must never be called inside `render()`. Always instantiate in `loadFile` or event handlers and release previous instances via `this.code?.release()`.
 - `EditorState` can read and set a selection but has no scroll API. Find must never replace, recreate or `set_value` the editor just because the widget opens or closes. Select through `EditorOverlay.select`, and call `textReplaced()` after `set_value`, or the boxes drift. Replace All owns the dirty flag and an undo snapshot because `set_value` may reset native undo.
 - Files-pane replace must never write a file open in an editor tab with unsaved edits. The check combines `shared("file-editor.openTabs")` with `dirtyFileKeys` (kept outside the bounded LRU cache); stale cached edits from a closed tab must not block a write.
