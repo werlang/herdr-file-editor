@@ -86,7 +86,7 @@ Inside any Herdr sidebar, split pane, or dedicated tab:
 ## Watch out
 
 - Keep the mod name `file-editor` stable because assets are loaded from `mods/file-editor/*.svg`.
-- Native highlighting reparses the whole file on every edit. Leave `language` empty for large files, and build the editor in a task turn of its own: a turn over 500 ms (a render over 50 ms) is aborted halfway.
+- Native highlighting reparses the whole file on every edit. Leave `language` empty for large files, and build the editor in a task turn of its own: a turn over 500 ms (a render over 50 ms) is aborted halfway. With an empty `language`, draw the visible rows from the syntax document instead (`editor-overlay.js`); soft-wrapped or folded rows fall back to plain text.
 - A Markdown preview must parse once and draw only the blocks on screen.
 - `EditorState.new` must never be called inside `render()`. Always instantiate in `loadFile` or event handlers and release previous instances via `this.code?.release()`.
 - `EditorState` can read and set a selection but has no scroll API. Find must never replace, recreate or `set_value` the editor just because the widget opens or closes. Select through `EditorOverlay.select`, and call `textReplaced()` after `set_value`, or the boxes drift. Replace All owns the dirty flag and an undo snapshot because `set_value` may reset native undo.
