@@ -47,6 +47,10 @@ herdr-app do pane.split --direction right --mod file-editor
 - **Preview tabs, as in VS Code.** One click peeks in a temporary tab; a double click or an edit keeps it. Your tab bar stays short.
 - **Right-click to act.** Open, place in an empty pane, copy path, rename or delete (it asks first).
 
+### A separate file tab group
+
+With the split-group block configured in the [tabs-ref layout](https://github.com/werlang/herdr-tab-actions#file-tab-group), use **+ → Add Split Group to the Right**. The file group’s own **+** opens a picker for that group. Explorer and search results also open in the group while it is visible. Each space keeps its own open files and selection while the layout is loaded. Single-click previews are replaced by the next preview. Double-click or edit a file to keep its tab.
+
 ### A real editor
 
 - **Edit and save.** Line numbers, folding, soft wrap, go to line, and keys to move, duplicate or delete lines.

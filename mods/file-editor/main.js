@@ -14,6 +14,7 @@
  */
 
 import { View, div, svg, image } from "gpui-kit";
+import { FileEditorGroup, openInFileGroup } from "./file-group.js";
 import { v_flex, h_flex, Editor, EditorState, Input, InputState, Scrollbar } from "gpui-base";
 import { readFile as readBinaryFile } from "fs/promises";
 import {
@@ -32,6 +33,7 @@ import {
   shared,
   setShared,
   notify,
+  closeOverlay,
   props,
 } from "herdr";
 import {
@@ -530,6 +532,9 @@ async function readSpreadsheetBytes(fullPath) {
   return Buffer.from(base64, "base64");
 }
 
+// Retained group tabs have their own live editor state and never share native editor handles.
+const groupEditorViews = new Map();
+
 export default class FileEditor extends View {
   /**
    * Initializes the view based on whether props().file is provided.
@@ -537,9 +542,15 @@ export default class FileEditor extends View {
    * @param {Record<string, any>} _props
    * @param {import("gpui-kit").ViewContext} cx
    */
-  init(_props, cx) {
+  init(initialProps, cx) {
     this.closed = false;
-    const p = props() || {};
+    const p = initialProps?.groupTab ? initialProps : props() || {};
+    if (p.group === true) {
+      this.group = new FileEditorGroup(FileEditor, groupEditorViews, cx);
+      return;
+    }
+    this.groupTab = p.groupTab ?? null;
+    if (this.groupTab) groupEditorViews.set(this.groupTab, this);
     this.tabMode = typeof p.file === "string" && p.file.length > 0;
     ensureFileEditorKeyBindings(cx);
 
@@ -556,6 +567,10 @@ export default class FileEditor extends View {
    * @param {import("gpui-kit").AsyncContext} _cx
    */
   async close(_cx) {
+    if (this.group) {
+      this.group.release();
+      return;
+    }
     this.closed = true;
     this.watched = null;
     this.watchToken = null;
@@ -627,6 +642,17 @@ export default class FileEditor extends View {
     }
   }
 
+  /** Cancel file watchers before the group drops this retained view. */
+  releaseGroupEditor() {
+    this.closed = true;
+    this.watchToken = null;
+    const pendingFind = shared("file-editor.groupFind") ?? {};
+    if (pendingFind[this.groupTab]) {
+      delete pendingFind[this.groupTab];
+      setShared("file-editor.groupFind", pendingFind);
+    }
+  }
+
   /* ========================================================================
    * Tab Mode Implementation
    * ======================================================================== */
@@ -645,7 +671,7 @@ export default class FileEditor extends View {
     this.fileKey = toFileKey(this.root, this.file);
 
     // Look up cached state (in-memory LRU or sessionStorage) to restore where the user was
-    const cached = fileTabStates.get(this.fileKey) || loadPersistedTabState(this.fileKey);
+    const cached = this.groupTab ? null : fileTabStates.get(this.fileKey) || loadPersistedTabState(this.fileKey);
 
     const requestedMode = typeof p.viewMode === "string" ? p.viewMode : (cached?.viewMode ?? null);
     this.viewMode = defaultViewMode(this.file, requestedMode);
@@ -767,7 +793,7 @@ export default class FileEditor extends View {
       });
     }
 
-    if (fileTabStates.has(this.fileKey)) {
+    if (!this.groupTab && fileTabStates.has(this.fileKey)) {
       fileTabStates.get(this.fileKey).lastAccess = Date.now();
     } else if (cached) {
       fileTabStates.set(this.fileKey, { ...cached, lastAccess: Date.now() });
@@ -778,11 +804,12 @@ export default class FileEditor extends View {
     }
 
     // Register this open tab in shared state
-    this.registerOpenTab(p);
-    if (this.dirty) this.promotePreviewTab();
-
     this.withChooser = false;
-    this.probeChooser(cx);
+    if (!this.groupTab) {
+      this.registerOpenTab(p);
+      if (this.dirty) this.promotePreviewTab();
+      this.probeChooser(cx);
+    }
 
     this.loadFile(cx);
     this.watchTab(this.root, cx);
@@ -797,15 +824,17 @@ export default class FileEditor extends View {
       if (this.code) this.focusEditor(cx);
       else if (!this.isImage && !this.isXlsx) this.focusHandle?.focus();
     };
-    cx.timer.after(200, focusIfActive);
-    cx.timer.after(600, focusIfActive);
+    if (!this.groupTab) {
+      cx.timer.after(200, focusIfActive);
+      cx.timer.after(600, focusIfActive);
+    }
 
     // Sync theme, font, and shared wrap setting periodically
     cx.timer.every(500, (cx) => this.syncTabConfig(cx));
     // Poll for external file modifications as a safety net (e.g. agent edits, remote SSH, missed watcher events)
     cx.timer.every(1500, (cx) => this.checkDiskChanges(cx));
     // Probe optional new-pane mod periodically
-    cx.timer.every(15000, (cx) => this.probeChooser(cx));
+    if (!this.groupTab) cx.timer.every(15000, (cx) => this.probeChooser(cx));
   }
 
   /**
@@ -814,7 +843,7 @@ export default class FileEditor extends View {
    * @param {Record<string, any>} [patch={}]
    */
   updateCachedTabState(patch = {}) {
-    if (!this.fileKey || this.closed) return;
+    if (!this.fileKey || this.closed || this.groupTab) return;
     const existing = fileTabStates.get(this.fileKey) || {};
     const updated = {
       ...existing,
@@ -994,6 +1023,10 @@ export default class FileEditor extends View {
    * replace.
    */
   promotePreviewTab() {
+    if (this.groupTab) {
+      this.groupPromoted = true;
+      return;
+    }
     if (!this.fileKey) return;
     const openTabsMap = shared("file-editor.openTabs") || {};
     const { next, promoted } = promotePreviewEntry(openTabsMap, this.fileKey);
@@ -1041,7 +1074,17 @@ export default class FileEditor extends View {
     // update in place, so the click leaves a pending record in shared state and
     // the mounted tab picks it up here. Records are single-use and expire, so a
     // stale one cannot re-open find in a later tab of the same file.
-    const pendingFind = shared("file-editor.pendingFind");
+    const groupFind = this.groupTab ? shared("file-editor.groupFind") : null;
+    if (groupFind?.[this.groupTab]) {
+      const find = normalizeFindProp(groupFind[this.groupTab]);
+      delete groupFind[this.groupTab];
+      setShared("file-editor.groupFind", groupFind);
+      if (find) {
+        this.applyFindProp(find, cx);
+        changed = true;
+      }
+    }
+    const pendingFind = this.groupTab ? null : shared("file-editor.pendingFind");
     if (pendingFind) {
       if (shouldConsumePendingFind(pendingFind, this.fileKey, this.lastPendingFindTimestamp)) {
         this.lastPendingFindTimestamp = pendingFind.timestamp;
@@ -1059,8 +1102,8 @@ export default class FileEditor extends View {
       }
     }
 
-    // Resolve tabId if not discovered at mount time
-    if (!this.tabId) {
+    // Resolve native tabId if not discovered at mount time.
+    if (!this.groupTab && !this.tabId) {
       const allTabs = (spaces() || []).flatMap((sp) => sp.tabs || []);
       const activeSpace = (spaces() || []).find((s) => s.active);
       const activeSpaceTabs = activeSpace?.tabs ?? [];
@@ -1472,6 +1515,7 @@ export default class FileEditor extends View {
    * @returns {string | null}
    */
   findCurrentPaneId() {
+    if (this.groupTab) return null;
     const pId = props()?.pane;
     if (pId) return pId;
     const activeSpace = (spaces() || []).find((s) => s.active);
@@ -1506,6 +1550,7 @@ export default class FileEditor extends View {
    * @returns {boolean}
    */
   isInSplitTab() {
+    if (this.groupTab) return false;
     const activeSpace = (spaces() || []).find((s) => s.active);
     const activeTab = activeSpace?.tabs?.find((t) => t.active);
     return isTabSplit(panes() || [], props()?.pane ?? null, activeTab?.id ?? null);
@@ -1568,6 +1613,7 @@ export default class FileEditor extends View {
       ((event.modifiers?.platform || event.modifiers?.control) && (event.key === "\\" || event.key === "|"));
 
     if (isSplit && !event.is_held) {
+      if (this.groupTab) return;
       cx.stop_propagation();
       this.splitPane("right", cx);
       return;
@@ -2294,7 +2340,7 @@ export default class FileEditor extends View {
                     .child(svg("mods/file-editor/minimap.svg").size(12))
                 );
               })
-              .child(
+              .when(!this.groupTab, (element) => element.child(
                 h_flex()
                   .id("file-editor-split-right")
                   .flex_none()
@@ -2309,8 +2355,8 @@ export default class FileEditor extends View {
                   .tooltip("Split right (Cmd+\\)")
                   .on_click((_e, cx) => this.splitPane("right", cx))
                   .child(svg("mods/file-editor/split-right.svg").size(13))
-              )
-              .child(
+              ))
+              .when(!this.groupTab, (element) => element.child(
                 h_flex()
                   .id("file-editor-split-down")
                   .flex_none()
@@ -2325,7 +2371,7 @@ export default class FileEditor extends View {
                   .tooltip("Split down")
                   .on_click((_e, cx) => this.splitPane("down", cx))
                   .child(svg("mods/file-editor/split-down.svg").size(13))
-              )
+              ))
               .child(
                 h_flex()
                   .id("file-editor-refresh")
@@ -4171,7 +4217,7 @@ export default class FileEditor extends View {
     // Collapsible sidebar sections and the workspace search state. Search
     // results live in memory; the actual scan runs off the UI thread in
     // executeSearch and is discarded when its token is stale.
-    this.sections = normalizeSections(shared("file-editor.sections"));
+    this.sections = p.fileGroupPicker ? { explorer: true, search: false } : normalizeSections(shared("file-editor.sections"));
     this.search = {
       query: "",
       caseSensitive: false,
@@ -4673,7 +4719,7 @@ export default class FileEditor extends View {
   }
 
   /**
-   * Opens a file in its own Herdr tab, reusing an existing tab or creating a new one.
+   * Opens a file in the split group when shown, or reuses or creates a Herdr tab.
    *
    * A single click opens the file as a disposable preview tab. An explicit open
    * (double-clicking the file or its tab, or the context menu action) promotes
@@ -4685,8 +4731,17 @@ export default class FileEditor extends View {
    * @param {{ permanent?: boolean }} [options={}]
    */
   openFileTab(path, cx, options = {}) {
-    const permanent = options?.permanent === true;
+    const picker = props()?.fileGroupPicker === true;
+    const permanent = picker || options?.permanent === true;
     const activeSpace = spaces().find((s) => s.active);
+    if ((picker || !options.native) && openInFileGroup(activeSpace?.id, {
+      folder: this.root, file: path, on: this.on, permanent, find: options.find,
+    })) {
+      if (picker) closeOverlay(props().overlay);
+      return;
+    }
+    // An open picker belongs to its file group even if the group was just hidden.
+    if (picker) return;
     const activeTabs = activeSpace?.tabs ?? [];
     const allTabs = (spaces() || []).flatMap((space) => space.tabs || []);
     const openTabsMap = shared("file-editor.openTabs") || {};
@@ -6549,7 +6604,7 @@ export default class FileEditor extends View {
             el.child(item("files-menu-open", "Open file", "mods/file-editor/file.svg", (cx) => this.openFileTab(menu.path, cx, { permanent: true })))
           )
           .when(!menu.dir && hasEmptySplit, (el) =>
-            el.child(item("files-menu-open-pane", "Place in empty pane", "mods/file-editor/file.svg", (cx) => this.openFileTab(menu.path, cx, { permanent: true })))
+            el.child(item("files-menu-open-pane", "Place in empty pane", "mods/file-editor/file.svg", (cx) => this.openFileTab(menu.path, cx, { permanent: true, native: true })))
           )
           .child(item("files-menu-copy", "Copy path", "mods/file-editor/copy.svg", (cx) => this.copyPathToClipboard(menu.path, menu.dir, cx)))
           .child(item("files-menu-rename", "Rename", "mods/file-editor/rename.svg", (cx) => this.openRenameDialog(menu.path, menu.dir, cx)))
@@ -6673,6 +6728,7 @@ export default class FileEditor extends View {
   renderFilesPane(cx) {
     this.syncActiveFileSelection(cx, false);
     const t = theme();
+    const picker = props()?.fileGroupPicker === true;
     const activeTabs = (spaces() || []).find((s) => s.active)?.tabs ?? [];
     const editorTabIds = new Set(
       (panes() || []).filter((pane) => pane.mod === "file-editor").map((pane) => pane.tab)
@@ -6687,6 +6743,7 @@ export default class FileEditor extends View {
       .id("files")
       .relative()
       .size_full()
+      .when(picker, (element) => element.h(490))
       .min_h(0)
       .rounded(10)
       .overflow_hidden()
@@ -6698,7 +6755,7 @@ export default class FileEditor extends View {
       .track_focus(this.filesFocusHandle)
       .key_context("FilesPane")
       .on_action("file-editor.search", (_event, cx) => this.focusSearch(cx))
-      .on_mouse_down("right", (event, cx) => this.openRowContextMenu(event, cx))
+      .when(!picker, (element) => element.on_mouse_down("right", (event, cx) => this.openRowContextMenu(event, cx)))
       .on_key_down((event, cx) => this.handleFilesKeyDown(event, cx))
       .child(
         renderSidebarSectionHeader({
@@ -6779,6 +6836,7 @@ export default class FileEditor extends View {
    * @returns {import("gpui-kit").Element}
    */
   render(cx) {
+    if (this.group) return this.group.render();
     if (this.tabMode) {
       return this.renderFileTab(cx);
     }
