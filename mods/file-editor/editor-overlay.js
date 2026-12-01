@@ -5,10 +5,12 @@
  */
 
 import { div } from "gpui-kit";
-import { v_flex } from "gpui-base";
+import { h_flex, v_flex } from "gpui-base";
 import { settings } from "herdr";
+import { buildSyntaxTheme } from "./file-logic.js";
 import { EditorScroll, columnX, editorGutterWidth, editorLineHeight } from "./editor-scroll.js";
 import { buildMinimapModel, minimapLineAt, minimapLineOffset } from "./minimap-logic.js";
+import { sliceVisibleTokens } from "./syntax-overlay-logic.js";
 
 const POLL_MS = 50;
 const PROBE_CHARS = 400;
@@ -122,6 +124,34 @@ export class EditorOverlay {
   get rowsAreLines() {
     const { scroll, view } = this;
     return !view.wrap || scroll.longest <= scroll.width - scroll.gutter - 10;
+  }
+
+  /** Visible 0-based line range `[first, last]` with a small overscan. */
+  get visibleRange() {
+    const { scroll, model } = this;
+    if (!model || scroll.height <= 0 || scroll.lineHeight <= 0) return null;
+    const maxLine = Math.max(0, model.lines.length - 1);
+    const first = Math.max(0, Math.floor(scroll.y / scroll.lineHeight) - 2);
+    const last = Math.min(maxLine, Math.ceil((scroll.y + scroll.height) / scroll.lineHeight) + 2);
+    return [first, last];
+  }
+
+  /**
+   * Whether the overlay draws viewport-only syntax colors over an uncolored
+   * native Editor. Falls back to native foreground ink whenever row geometry
+   * is not 1:1 with lines (soft-wrap, folded rows, or unknown scroll).
+   */
+  get syntaxActive() {
+    const { scroll, model, view } = this;
+    return (
+      !view.editorInputs?.colored &&
+      Boolean(model) &&
+      scroll.known &&
+      !scroll.folded &&
+      this.rowsAreLines &&
+      scroll.height > 0 &&
+      Boolean(view.syntax?.hasGrammar)
+    );
   }
 
   /** Selects a range in the Editor and repeats the scroll that causes. */
@@ -294,6 +324,7 @@ export class EditorOverlay {
             .on_size_change((size, cx) => this.setProbe(id, size.width, cx))
             .child(text.repeat(PROBE_CHARS))
         );
+    const hideNativeInk = this.syntaxActive;
     return v_flex()
       .relative()
       .flex_1()
@@ -301,7 +332,15 @@ export class EditorOverlay {
       .min_w(0)
       .min_h(0)
       .overflow_hidden()
-      .child(content)
+      .child(
+        v_flex()
+          .flex_1()
+          .h_full()
+          .min_w(0)
+          .min_h(0)
+          .when(hideNativeInk, (el) => el.text_color("#00000000"))
+          .child(content)
+      )
       .child(
         div()
           .id("file-editor-overlay")
@@ -315,7 +354,58 @@ export class EditorOverlay {
           .child(probe("char", "0"))
           .child(probe("tab", "\t"))
       )
+      .child(this.renderSyntax(t, font))
       .child(this.renderMatches(t));
+  }
+
+  /**
+   * Draws syntax-colored text for only the visible rows and columns when the
+   * native Editor is uncolored (large files).
+   */
+  renderSyntax(t, font) {
+    const { scroll, model, view } = this;
+    const layer = div().absolute().top(0).bottom(0).right(0).left(scroll.gutter).overflow_hidden();
+    if (!this.syntaxActive) return layer;
+
+    const first = Math.max(0, Math.floor(scroll.y / scroll.lineHeight));
+    const last = Math.min(model.lines.length - 1, Math.ceil((scroll.y + scroll.height) / scroll.lineHeight));
+    const charWidth = this.charWidth || DEFAULT_CHAR_WIDTH;
+    const tabSize = Math.max(1, Math.round(this.tabWidth / charWidth) || 4);
+    const viewWidth = Math.max(0, scroll.width - scroll.gutter);
+    const startCol = Math.max(0, Math.floor(scroll.x / charWidth) - 2);
+    const endCol = Math.ceil((scroll.x + viewWidth) / charWidth) + 2;
+    const syntaxTheme = buildSyntaxTheme(t);
+    const fallbackColor = t.foreground;
+
+    const rows = [];
+    for (let line = first; line <= last; line += 1) {
+      const text = model.lines[line] ?? "";
+      if (!text) continue;
+      const tokens = view.syntax?.tokensFor(line, text) ?? [];
+      const { offsetCols, spans } = sliceVisibleTokens(
+        text,
+        tokens,
+        startCol,
+        endCol,
+        syntaxTheme,
+        fallbackColor,
+        tabSize
+      );
+      if (!spans.length) continue;
+      rows.push(
+        h_flex()
+          .absolute()
+          .left(offsetCols * charWidth - scroll.x)
+          .top(line * scroll.lineHeight - scroll.y)
+          .h(scroll.lineHeight)
+          .whitespace_nowrap()
+          .font_family(font)
+          .text_size(13)
+          .line_height(scroll.lineHeight)
+          .children(spans.map((span) => div().text_color(span.color).child(span.text)))
+      );
+    }
+    return layer.children(rows);
   }
 
   renderMatches(t) {

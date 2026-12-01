@@ -33,6 +33,11 @@ export class TabSyntax {
     this.running = false;
   }
 
+  /** Whether a grammar is loaded for the current language. */
+  get hasGrammar() {
+    return Boolean(this.document.grammar);
+  }
+
   /** The tokens of a line, or none while they are unknown or out of date. */
   tokensFor(line, text) {
     const { document } = this;
