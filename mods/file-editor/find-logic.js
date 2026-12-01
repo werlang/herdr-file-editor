@@ -127,9 +127,7 @@ export function buildFindRegExp(query, options = {}) {
 export function buildLineStarts(text) {
   const starts = [0];
   const raw = typeof text === "string" ? text : "";
-  for (let i = 0; i < raw.length; i += 1) {
-    if (raw.charCodeAt(i) === 10) starts.push(i + 1);
-  }
+  for (let i = raw.indexOf("\n"); i >= 0; i = raw.indexOf("\n", i + 1)) starts.push(i + 1);
   return starts;
 }
 
@@ -197,8 +195,10 @@ export function findMatches(text, query, options = {}) {
   }
 
   const regex = built.regex;
-  const lineStarts = buildLineStarts(raw);
   const lines = raw.split("\n");
+  // Matches come in order, so their lines are found by walking, not searching.
+  let line = 0;
+  let lineStart = 0;
   const matches = [];
   let limited = false;
   let match;
@@ -215,13 +215,16 @@ export function findMatches(text, query, options = {}) {
       limited = true;
       break;
     }
-    const line = lineIndexAt(lineStarts, index);
+    while (line < lines.length - 1 && lineStart + lines[line].length < index) {
+      lineStart += lines[line].length + 1;
+      line += 1;
+    }
     matches.push({
       id: matches.length,
       index,
       length: matchedText.length,
       line,
-      column: index - lineStarts[line],
+      column: index - lineStart,
       text: matchedText,
       lineText: lines[line] ?? "",
     });
