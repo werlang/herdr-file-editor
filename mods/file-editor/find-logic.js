@@ -267,6 +267,34 @@ export function findMatchIndexAtLine(matches, line) {
   return index >= 0 ? index : 0;
 }
 
+/**
+ * Picks the first match at or after a UTF-16 offset, wrapping to the first.
+ *
+ * @param {Array<{ index: number }>} matches
+ * @param {number} offset
+ * @returns {number} Zero-based match index, or -1 for no matches.
+ */
+export function findMatchIndexAtOffset(matches, offset) {
+  if (!Array.isArray(matches) || matches.length === 0) return -1;
+  return Math.max(0, matches.findIndex((match) => match.index >= offset));
+}
+
+/**
+ * The query an editor selection seeds the find box with, as VS Code does: a
+ * non-empty selection on one line, escaped when the query is a regex.
+ *
+ * @param {string} text
+ * @param {{ start: number, end: number }} selection UTF-16 offsets.
+ * @param {{ regex?: boolean }} [options]
+ * @returns {string | null} Null leaves the current query alone.
+ */
+export function findSeedFromSelection(text, selection, options = {}) {
+  const start = Math.min(selection.start, selection.end);
+  const selected = text.slice(start, Math.max(selection.start, selection.end));
+  if (selected.length === 0 || /[\r\n]/.test(selected)) return null;
+  return options.regex === true ? escapeRegExp(selected) : selected;
+}
+
 /* ==========================================================================
  * Replace engine
  * ========================================================================== */

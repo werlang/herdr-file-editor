@@ -117,6 +117,8 @@ import {
   filterSearchRowsByGlobs,
   findHorizontalOffset,
   findMatchIndexAtLine,
+  findMatchIndexAtOffset,
+  findSeedFromSelection,
   findMatches,
   findPropSignature,
   flattenSearchRows,
@@ -733,11 +735,17 @@ export default class FileEditor extends View {
     this.findInput.on("submit", (event, eventCx) => this.stepFind(event?.shift ? -1 : 1, eventCx));
     this.findInput.on("focus", (_event, eventCx) => {
       this.findFocusTarget = "find";
+      this.findInputFocused = true;
+      this.selectFindInputOnFocus(eventCx);
       if (this.find?.open && this.find.editing) {
         this.find.editing = false;
         this.scrollToCurrentFindMatch(eventCx);
         eventCx.notify();
       }
+    });
+    this.findInput.on("blur", () => {
+      this.findInputFocused = false;
+      this.findPressPending = false;
     });
     this.replaceInput = InputState.new({ placeholder: "Replace", value: this.find.replace });
     this.replaceInput.on("change", (_event, eventCx) => this.handleReplaceInputChange(eventCx));
@@ -1473,7 +1481,7 @@ export default class FileEditor extends View {
 
     if (isFindShortcut && !event.is_held) {
       cx.stop_propagation();
-      if (!this.isImage) this.openFind(cx);
+      if (!this.isImage) this.openFind(cx, { seedSelection: true });
       return;
     }
 
@@ -1957,7 +1965,7 @@ export default class FileEditor extends View {
       .text_size(13)
       .track_focus(this.focusHandle)
       .key_context("FileEditor")
-      .on_action("file-editor.find", (_event, cx) => this.openFind(cx))
+      .on_action("file-editor.find", (_event, cx) => this.openFind(cx, { seedSelection: true }))
       .on_action("file-editor.replace", (_event, cx) => this.openFindReplace(cx))
       .on_action("file-editor.find-next", (_event, cx) => this.stepFindOrOpen(1, cx))
       .on_action("file-editor.find-prev", (_event, cx) => this.stepFindOrOpen(-1, cx))
@@ -2158,7 +2166,7 @@ export default class FileEditor extends View {
                 .when(!this.find?.open, (btn) => btn.text_color(t.dim))
                 .hover((s) => s.bg(this.find?.open ? t.selected : t.hover))
                 .tooltip("Find in file (Cmd+F / F3)")
-                .on_click((_e, cx) => this.openFind(cx))
+                .on_click((_e, cx) => this.openFind(cx, { seedSelection: true }))
                 .child(svg("mods/file-editor/search.svg").size(12))
             )
           )
@@ -3326,15 +3334,58 @@ export default class FileEditor extends View {
    * synchronous focus can be stolen by focusEditor.
    *
    * @param {import("gpui-kit").ViewContext} cx
+   * @param {{ select?: boolean }} [options] `select` also selects the query.
    */
-  focusFindInput(cx) {
+  focusFindInput(cx, options = {}) {
+    const query = this.findInput?.value();
+    this.findKeepCaretUntil = Date.now() + 400;
     const attempt = () => {
       if (this.closed || !this.find?.open) return;
       this.findInput?.focus();
+      // A later attempt must not select what the user has typed meanwhile.
+      if (options.select === true && this.findInput?.value() === query) this.selectFindInput();
     };
     attempt();
     cx.timer.after(30, attempt);
     cx.timer.after(140, attempt);
+  }
+
+  /** Selects the whole query, ready to be typed or pasted over. */
+  selectFindInput() {
+    const length = this.findInput?.value().length ?? 0;
+    if (length > 0) this.findInput.set_selected_range?.({ start: 0, end: length });
+  }
+
+  /** Selects the query unless the user already selected part of it by dragging. */
+  selectFindInputIfCollapsed() {
+    const range = this.findInput?.selected_range?.();
+    if (range && range.start === range.end) this.selectFindInput();
+  }
+
+  /** Records a press that will give the find input the keyboard. */
+  handleFindInputPress() {
+    this.findPressPending = !this.findInputFocused;
+  }
+
+  /** Selects the query when that press ends; later clicks only place the caret. */
+  handleFindInputRelease(cx) {
+    if (!this.findPressPending) return;
+    cx.timer.after(0, () => {
+      this.findPressPending = false;
+      if (!this.closed && this.find?.open) this.selectFindInputIfCollapsed();
+    });
+  }
+
+  /**
+   * Covers focus the press handlers did not see, such as Tab. Focus moved by
+   * `focusFindInput` (a toggle button, for example) keeps its caret.
+   */
+  selectFindInputOnFocus(cx) {
+    if (this.findPressPending || Date.now() < (this.findKeepCaretUntil ?? 0)) return;
+    cx.timer.after(16, () => {
+      if (this.closed || !this.find?.open || !this.findInputFocused || this.findPressPending) return;
+      this.selectFindInputIfCollapsed();
+    });
   }
 
   /**
@@ -3369,11 +3420,20 @@ export default class FileEditor extends View {
    *   replaceOpen?: boolean,
    *   preserveCase?: boolean,
    *   focusReplace?: boolean,
+   *   seedSelection?: boolean,
    * }} [options]
    */
   openFind(cx, options = {}) {
     if (this.closed || this.isImage || !this.find || !this.findInput) return;
     this.gotoLineOpen = false;
+    // The native editor's selection counts only while that editor is on screen.
+    const selection =
+      options.seedSelection === true && this.code && this.showsCodeView() && (!this.find.open || this.find.editing)
+        ? this.code.selected_range?.()
+        : null;
+    const seed = selection
+      ? findSeedFromSelection(this.code.value(), selection, { regex: this.find.regex })
+      : null;
     const hasPreview = isMarkdownFile(this.file) || this.isSvg;
     if (hasPreview && this.viewMode !== "code") {
       this.setViewMode("code", cx, { focus: false });
@@ -3382,6 +3442,12 @@ export default class FileEditor extends View {
     if (typeof options.query === "string") {
       this.find.query = options.query;
       this.findInput.set_value(options.query);
+    }
+    if (seed !== null) {
+      this.find.query = seed;
+      this.findInput.set_value(seed);
+      this.pendingFindLine = null;
+      this.pendingFindOffset = Math.min(selection.start, selection.end);
     }
     for (const key of ["caseSensitive", "wholeWord", "regex"]) {
       if (typeof options[key] === "boolean") this.find[key] = options[key];
@@ -3399,7 +3465,7 @@ export default class FileEditor extends View {
     this.refreshFindMatches(cx, false);
     this.persistFindPrefs();
     if (options.focusReplace === true && this.find.replaceOpen) this.focusReplaceInput(cx);
-    else this.focusFindInput(cx);
+    else this.focusFindInput(cx, { select: true });
     cx.notify();
   }
 
@@ -3410,7 +3476,7 @@ export default class FileEditor extends View {
    */
   openFindReplace(cx) {
     if (this.closed || this.isImage || !this.find) return;
-    this.openFind(cx, { replaceOpen: true, focusReplace: true });
+    this.openFind(cx, { replaceOpen: true, focusReplace: true, seedSelection: true });
   }
 
   /**
@@ -3569,8 +3635,11 @@ export default class FileEditor extends View {
    */
   handleFindInputChange(cx) {
     if (!this.find) return;
+    const query = this.findInput ? this.findInput.value() : "";
+    // `set_value` from openFind is not an edit; keep the match it selected.
+    if (query === this.find.query) return;
     this.find.editing = false;
-    this.find.query = this.findInput ? this.findInput.value() : "";
+    this.find.query = query;
     this.pendingFindLine = null;
     this.find.current = -1;
     this.refreshFindMatches(cx, false);
@@ -3589,6 +3658,8 @@ export default class FileEditor extends View {
   refreshFindMatches(cx, notify = true, options = {}) {
     if (!this.find) return;
     const select = options.select !== false;
+    const pendingOffset = this.pendingFindOffset ?? null;
+    this.pendingFindOffset = null;
     const source = this.findSourceText();
     const language = detectLanguage(this.file).language;
     if (!this.findSyntax || this.findSyntax.text !== source || this.findSyntax.language !== language) {
@@ -3612,6 +3683,9 @@ export default class FileEditor extends View {
     if (!result.valid || result.matches.length === 0) {
       this.find.current = -1;
       this.pendingFindLine = null;
+    } else if (pendingOffset !== null) {
+      this.find.current = findMatchIndexAtOffset(result.matches, pendingOffset);
+      if (select) this.scrollToCurrentFindMatch(cx);
     } else if (this.pendingFindLine !== null && this.pendingFindLine !== undefined) {
       this.find.current = findMatchIndexAtLine(result.matches, this.pendingFindLine - 1);
       this.pendingFindLine = null;
@@ -3904,7 +3978,7 @@ export default class FileEditor extends View {
     if (!isFindChord && !(commandOrControl && !modifiers.shift && key === "f")) return;
     if (this.find?.open || this.isImage) return;
     cx.stop_propagation();
-    this.openFind(cx);
+    this.openFind(cx, { seedSelection: true });
   }
 
   /**
@@ -3936,7 +4010,7 @@ export default class FileEditor extends View {
     }
     if (command && !modifiers.alt && key === "f") {
       cx.stop_propagation();
-      this.focusFindInput(cx);
+      this.openFind(cx, { seedSelection: true });
       return true;
     }
     if (command && !modifiers.shift && key === "z" && this.findUndo?.length) {

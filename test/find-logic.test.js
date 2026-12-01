@@ -9,6 +9,8 @@ import {
   findMatches,
   stepMatchIndex,
   findMatchIndexAtLine,
+  findMatchIndexAtOffset,
+  findSeedFromSelection,
   describeFindCounter,
   lineMatchSegments,
   mergeSyntaxSegments,
@@ -1292,4 +1294,20 @@ test("applyReplacements - replaces more than the display cap (C4)", () => {
   const replaced = applyReplacements(text, matches, "y");
   assert.equal((replaced.match(/y/g) || []).length, 6000);
   assert.equal(replaced.includes("x"), false);
+});
+
+test("findSeedFromSelection seeds one-line selections and escapes them for regex", () => {
+  const text = "a.b(c)\nnext";
+  assert.equal(findSeedFromSelection(text, { start: 0, end: 3 }), "a.b");
+  assert.equal(findSeedFromSelection(text, { start: 3, end: 0 }), "a.b");
+  assert.equal(findSeedFromSelection(text, { start: 0, end: 3 }, { regex: true }), "a\\.b");
+  assert.equal(findSeedFromSelection(text, { start: 2, end: 2 }), null);
+  assert.equal(findSeedFromSelection(text, { start: 4, end: 9 }), null);
+});
+
+test("findMatchIndexAtOffset selects the match under the selection", () => {
+  const { matches } = findMatches("ab ab ab", "ab", {});
+  assert.equal(findMatchIndexAtOffset(matches, 3), 1);
+  assert.equal(findMatchIndexAtOffset(matches, 7), 0);
+  assert.equal(findMatchIndexAtOffset([], 0), -1);
 });
