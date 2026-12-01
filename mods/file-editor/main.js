@@ -149,7 +149,7 @@ import { highlightPolicy } from "./highlight-cost.js";
 import { mergeSyntaxRanges } from "./syntax-overlay-logic.js";
 import { MARKDOWN_MAX_WIDTH, MARKDOWN_PADDING_X, MarkdownLayout } from "./markdown-layout.js";
 import { renderMarkdownPiece } from "./markdown-view.js";
-import { editorPosition, planLineEdit } from "./editor-shortcuts.js";
+import { editorPosition, planCommentToggle, planLineEdit } from "./editor-shortcuts.js";
 import {
   parseDelimitedText,
   parseXlsxWorkbook,
@@ -192,7 +192,7 @@ const FIND_KEY_CONTEXT = "FileEditorCode > Input || FileEditorFind > Input || Fi
  * @param {import("gpui-kit").ViewContext} cx
  */
 function ensureFileEditorKeyBindings(cx) {
-  if (globalThis.__fileEditorKeyBindingsV2Installed === true) return;
+  if (globalThis.__fileEditorKeyBindingsV3Installed === true) return;
   try {
     // Match the native Input context for shortcuts that override its keys.
     // Go to Line also matches the parent context when a preview has focus.
@@ -215,10 +215,12 @@ function ensureFileEditorKeyBindings(cx) {
       { keystroke: "alt-shift-down", action: "file-editor.duplicate-line-down", context: "FileEditorCode > Input" },
       { keystroke: "cmd-shift-k", action: "file-editor.delete-line", context: "FileEditorCode > Input" },
       { keystroke: "ctrl-shift-k", action: "file-editor.delete-line", context: "FileEditorCode > Input" },
+      { keystroke: "cmd-/", action: "file-editor.toggle-comment", context: "FileEditorCode > Input" },
+      { keystroke: "ctrl-/", action: "file-editor.toggle-comment", context: "FileEditorCode > Input" },
       { keystroke: "cmd-shift-f", action: "file-editor.search", context: "FilesPane" },
       { keystroke: "ctrl-shift-f", action: "file-editor.search", context: "FilesPane" },
     ]);
-    globalThis.__fileEditorKeyBindingsV2Installed = true;
+    globalThis.__fileEditorKeyBindingsV3Installed = true;
   } catch {}
 }
 
@@ -3311,6 +3313,7 @@ export default class FileEditor extends View {
             .on_action("file-editor.duplicate-line-up", (_event, cx) => this.editSelectedLines("duplicate", -1, cx))
             .on_action("file-editor.duplicate-line-down", (_event, cx) => this.editSelectedLines("duplicate", 1, cx))
             .on_action("file-editor.delete-line", (_event, cx) => this.editSelectedLines("delete", 0, cx))
+            .on_action("file-editor.toggle-comment", (_event, cx) => this.toggleLineComment(cx))
         )
         .child(Editor.new(this.code).id(codeId).flex_1().min_h(0));
     }
@@ -3340,6 +3343,31 @@ export default class FileEditor extends View {
     this.code.replace(edit.text);
     this.preparedText = this.code.value();
     this.overlay.select(edit.selection);
+  }
+
+  /** Toggles line comments for the selected lines as one undoable edit. */
+  toggleLineComment(cx) {
+    if (!this.code || this.isReadonly() || typeof this.code.replace !== "function") return;
+    cx.stop_propagation();
+    const { language } = detectLanguage(this.file);
+    const edit = planCommentToggle(this.code.value(), this.code.selected_range(), language, this.file);
+    if (!edit) return;
+    this.overlay.select(edit.range);
+    this.code.replace(edit.text);
+    const updated = this.code.value();
+    this.preparedText = updated;
+    this.overlay.select(edit.selection);
+    if (!this.editorInputs?.colored) {
+      this.overlay.sync();
+      this.updateSyntax(cx);
+    }
+    cx.notify();
+    // Re-apply selection after the native Editor finishes its replace turn.
+    cx.timer.after(10, (laterCx) => {
+      if (this.closed || !this.code || this.code.value() !== updated) return;
+      this.overlay.select(edit.selection);
+      laterCx.notify();
+    });
   }
 
   /** Opens the line input above the file, switching text previews to Code view. */
