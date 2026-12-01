@@ -3442,3 +3442,27 @@ export function buildSplitPaneRequest(direction = "right", paneId = null, spaceI
   req.props = props;
   return req;
 }
+
+/**
+ * Returns true when the tab containing `paneId` (or `activeTabId` when `paneId`
+ * is unknown) has more than one pane (i.e. is split).
+ *
+ * @param {Array<{ pane?: string, tab?: string }>} allPanes
+ * @param {string | null} [paneId=null]
+ * @param {string | null} [activeTabId=null]
+ * @returns {boolean}
+ */
+export function isTabSplit(allPanes, paneId = null, activeTabId = null) {
+  if (!Array.isArray(allPanes) || allPanes.length < 2) return false;
+  const current = paneId ? allPanes.find((p) => p?.pane === paneId) : null;
+  const tabId = current?.tab || activeTabId || null;
+  if (!tabId) return false;
+  let count = 0;
+  for (const p of allPanes) {
+    if (p?.tab === tabId) {
+      count += 1;
+      if (count > 1) return true;
+    }
+  }
+  return false;
+}

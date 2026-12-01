@@ -71,6 +71,7 @@ import {
   planFilePlacement,
   estimateMarkdownHeight,
   buildSplitPaneRequest,
+  isTabSplit,
   resolveFilesMenuPosition,
 } from "../mods/file-editor/file-logic.js";
 
@@ -2203,4 +2204,20 @@ test("tokenizeCodeLines - handles Python triple-quoted strings", () => {
   assert.ok(tokenized[0].some((token) => token.token === "function" && token.text === "f"));
   assert.ok(tokenized[1].some((token) => token.token === "string" && token.text === "\"\"\"doc"));
   assert.ok(tokenized[2].some((token) => token.token === "string" && token.text === "still\"\"\""));
+});
+
+test("isTabSplit - detects split tabs by paneId or activeTabId", () => {
+  const splitPanes = [
+    { pane: "p-1", tab: "t-1" },
+    { pane: "p-2", tab: "t-1" },
+    { pane: "p-3", tab: "t-2" },
+  ];
+  assert.equal(isTabSplit(splitPanes, "p-1", null), true);
+  assert.equal(isTabSplit(splitPanes, "p-2", null), true);
+  assert.equal(isTabSplit(splitPanes, null, "t-1"), true);
+  assert.equal(isTabSplit(splitPanes, "p-3", "t-1"), false);
+  assert.equal(isTabSplit(splitPanes, null, "t-2"), false);
+  assert.equal(isTabSplit(splitPanes, "p-missing", "t-1"), true);
+  assert.equal(isTabSplit(splitPanes, null, null), false);
+  assert.equal(isTabSplit([], "p-1", "t-1"), false);
 });

@@ -95,6 +95,7 @@ import {
   planFilePlacement,
   estimateMarkdownHeight,
   buildSplitPaneRequest,
+  isTabSplit,
   resolveFilesMenuPosition,
 } from "./file-logic.js";
 import {
@@ -1414,6 +1415,29 @@ export default class FileEditor extends View {
   }
 
   /**
+   * Returns true when this file editor's tab is currently split into 2+ panes.
+   *
+   * @returns {boolean}
+   */
+  isInSplitTab() {
+    const activeSpace = (spaces() || []).find((s) => s.active);
+    const activeTab = activeSpace?.tabs?.find((t) => t.active);
+    return isTabSplit(panes() || [], props()?.pane ?? null, activeTab?.id ?? null);
+  }
+
+  /**
+   * Closes this file editor pane when it is part of a split tab.
+   *
+   * @param {import("gpui-kit").ViewContext} [cx]
+   */
+  closePane(cx) {
+    if (!this.isInSplitTab()) return;
+    const paneId = props()?.pane || focused()?.pane || this.findCurrentPaneId();
+    run("pane.close", paneId ? { pane: paneId } : {});
+    if (cx) cx.notify();
+  }
+
+  /**
    * Keyboard shortcut listener on the tab container for saving with Cmd+S / Ctrl+S,
    * splitting with Cmd+\ / Ctrl+\, and toggling soft wrap with Alt+Z / Opt+Z.
    *
@@ -2199,6 +2223,26 @@ export default class FileEditor extends View {
                 this.loadFile(cx);
               })
               .child(svg("mods/file-editor/refresh.svg").size(12))
+          )
+          .when(
+            this.isInSplitTab(),
+            (el) =>
+              el.child(
+                h_flex()
+                  .id("file-editor-close-pane")
+                  .flex_none()
+                  .w(24)
+                  .h(24)
+                  .items_center()
+                  .justify_center()
+                  .rounded(4)
+                  .cursor_pointer()
+                  .hover((s) => s.bg(t.hover).text_color(t.foreground))
+                  .text_color(t.dim)
+                  .tooltip("Close pane")
+                  .on_click((_e, cx) => this.closePane(cx))
+                  .child(svg("mods/file-editor/close.svg").size(12))
+              )
           )
       )
       .child(
