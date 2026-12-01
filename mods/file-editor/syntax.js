@@ -1,0 +1,75 @@
+/** Loads grammars and fills a tab's `SyntaxDocument` between frames. */
+
+import { appHome, readTextFile } from "herdr";
+import { SyntaxDocument } from "./syntax-document.js";
+import { loadGrammar } from "./syntax-engine.js";
+
+/** Languages with a grammar. The native Editor shows the others plain too. */
+const GRAMMARS = new Set(["js", "json", "html", "css", "markdown", "rust", "python", "go", "c", "cpp", "bash", "yaml", "xml", "sql", "java", "ruby", "php", "lua", "makefile"]);
+const SLICE_MS = 6;
+const PAUSE_MS = 24;
+const MAX_CHARS = 1_000_000;
+
+/** Grammars are large and shared by every tab of the process. */
+const grammars = new Map();
+
+function grammarFor(language) {
+  if (!GRAMMARS.has(language)) return Promise.resolve(null);
+  if (!grammars.has(language)) {
+    grammars.set(
+      language,
+      readTextFile(`${appHome()}/mods/file-editor/grammars/${language}.json`)
+        .then((text) => (text ? loadGrammar(JSON.parse(text)) : null))
+        .catch(() => null)
+    );
+  }
+  return grammars.get(language);
+}
+
+export class TabSyntax {
+  constructor() {
+    this.document = new SyntaxDocument();
+    this.language = null;
+    this.running = false;
+  }
+
+  /** The tokens of a line, or none while they are unknown or out of date. */
+  tokensFor(line, text) {
+    const { document } = this;
+    return document.lines[line] === text ? document.tokens[line] ?? [] : [];
+  }
+
+  /**
+   * Brings the tokens up to date with `text` in the background.
+   *
+   * @param {() => [number, number] | null} range The lines on screen; null stops.
+   */
+  update(text, language, range, cx) {
+    if (language !== this.language) {
+      this.language = language;
+      this.document.setGrammar(null);
+      cx.spawn(async (taskCx) => {
+        const grammar = await grammarFor(language);
+        if (this.language !== language || !range()) return;
+        this.document.setGrammar(grammar);
+        taskCx.notify();
+      });
+    }
+    if (text.length > MAX_CHARS) return;
+    this.document.setText(text);
+    this.run(range, cx);
+  }
+
+  run(range, cx) {
+    if (this.running || this.document.done) return;
+    this.running = true;
+    cx.timer.after(PAUSE_MS, (timerCx) => {
+      this.running = false;
+      const lines = range();
+      if (!lines) return;
+      const started = Date.now();
+      if (this.document.step(lines[0], lines[1], () => Date.now() - started >= SLICE_MS)) timerCx.notify();
+      this.run(range, timerCx);
+    });
+  }
+}
