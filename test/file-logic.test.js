@@ -504,30 +504,31 @@ test("shouldReloadWatchedFile - filters batch change events accurately", () => {
   assert.equal(shouldReloadWatchedFile([`/private${root}/${file}`], root, file), true);
 });
 
-test("buildSyntaxTheme - maps ANSI colors correctly with fallbacks", () => {
-  const theme = {
-    ansi1: "#bf616a",
-    ansi2: "#a3be8c",
-    ansi3: "#ebcb8b",
-    ansi4: "#81a1c1",
-    ansi5: "#b48ead",
-    ansi6: "#88c0d0",
-    dim: "#616e88",
-  };
+test("buildSyntaxTheme - returns VS Code Dark+ or Light+ palette from theme background", () => {
+  const dark = buildSyntaxTheme({ background: "#1e1e1e" });
+  assert.equal(dark.keyword, "#c586c0");
+  assert.equal(dark.string, "#ce9178");
+  assert.equal(dark.comment, "#6a9955");
+  assert.equal(dark.function, "#dcdcaa");
+  assert.equal(dark.type, "#4ec9b0");
+  assert.equal(dark.number, "#b5cea8");
+  assert.equal(dark.constant, "#4fc1ff");
+  assert.equal(dark.boolean, "#569cd6");
 
-  const syntax = buildSyntaxTheme(theme);
-  assert.equal(syntax.keyword, "#b48ead");
-  assert.equal(syntax.string, "#a3be8c");
-  assert.equal(syntax.comment, "#616e88");
-  assert.equal(syntax.function, "#81a1c1");
-  assert.equal(syntax.type, "#ebcb8b");
-  assert.equal(syntax.number, "#bf616a");
-  assert.equal(syntax.constant, "#88c0d0");
+  const light = buildSyntaxTheme({ background: "#ffffff" });
+  assert.equal(light.keyword, "#af00db");
+  assert.equal(light.string, "#a31515");
+  assert.equal(light.comment, "#008000");
+  assert.equal(light.function, "#795e26");
+  assert.equal(light.type, "#267f99");
+  assert.equal(light.number, "#098658");
+  assert.equal(light.constant, "#0070c1");
+  assert.equal(light.boolean, "#0000ff");
 
-  // Fallbacks
+  // Default falls back to Dark+
   const fallback = buildSyntaxTheme({});
-  assert.equal(typeof fallback.keyword, "string");
-  assert.equal(typeof fallback.string, "string");
+  assert.equal(fallback.keyword, dark.keyword);
+  assert.equal(fallback.string, dark.string);
 });
 
 test("resolveLocationState - honors precedence, machine on, and previousCwd rules", () => {

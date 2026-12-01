@@ -827,25 +827,54 @@ export function estimateBlockHeight(block, width) {
   }
 }
 
+const VSCODE_DARK_PLUS = {
+  keyword: "#c586c0",
+  string: "#ce9178",
+  comment: "#6a9955",
+  function: "#dcdcaa",
+  type: "#4ec9b0",
+  number: "#b5cea8",
+  constant: "#4fc1ff",
+  boolean: "#569cd6",
+  operator: "#d4d4d4",
+};
+
+const VSCODE_LIGHT_PLUS = {
+  keyword: "#af00db",
+  string: "#a31515",
+  comment: "#008000",
+  function: "#795e26",
+  type: "#267f99",
+  number: "#098658",
+  constant: "#0070c1",
+  boolean: "#0000ff",
+  operator: "#000000",
+};
+
+/** Returns true when a Herdr theme object represents a light background. */
+function isLightTheme(themeObj) {
+  if (!themeObj || typeof themeObj !== "object") return false;
+  if (typeof themeObj.mode === "string") return themeObj.mode.toLowerCase() === "light";
+  const bg = typeof themeObj.background === "string" ? themeObj.background.trim() : "";
+  const match = /^#([0-9a-f]{3}|[0-9a-f]{6})(?:[0-9a-f]{2})?$/i.exec(bg);
+  if (!match) return false;
+  const hex = match[1].length === 3
+    ? match[1].split("").map((c) => c + c).join("")
+    : match[1];
+  const r = parseInt(hex.slice(0, 2), 16) / 255;
+  const g = parseInt(hex.slice(2, 4), 16) / 255;
+  const b = parseInt(hex.slice(4, 6), 16) / 255;
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.5;
+}
+
 /**
- * Maps Herdr theme ANSI and semantic colors to EditorState syntax theme tokens.
+ * Returns VS Code Dark+ or Light+ syntax token colors matching the active Herdr theme.
  *
  * @param {Record<string, string>} [themeObj={}]
  * @returns {Record<string, string>}
  */
 export function buildSyntaxTheme(themeObj = {}) {
-  const t = themeObj || {};
-  return {
-    keyword: t.ansi5 || "#b48ead",
-    string: t.ansi2 || "#a3be8c",
-    comment: t.dim || "#616e88",
-    function: t.ansi4 || "#81a1c1",
-    type: t.ansi3 || "#ebcb8b",
-    number: t.ansi1 || "#bf616a",
-    constant: t.ansi6 || "#88c0d0",
-    boolean: t.ansi3 || "#ebcb8b",
-    operator: t.ansi6 || "#88c0d0",
-  };
+  return { ...(isLightTheme(themeObj) ? VSCODE_LIGHT_PLUS : VSCODE_DARK_PLUS) };
 }
 
 /**
