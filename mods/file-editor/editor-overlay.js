@@ -50,8 +50,11 @@ export class EditorOverlay {
     });
   }
 
-  /** Catches up with the buffer and the caret. Answers whether anything moved. */
-  sync() {
+  /**
+   * Catches up with the buffer and the caret. Answers whether anything moved.
+   * A render has little time, so it leaves a large new text to the timer.
+   */
+  sync(rendering = false) {
     const { view } = this;
     const before = `${this.scroll.y}:${this.scroll.x}:${this.caret}:${this.scroll.known}`;
     if (this.code !== view.code) {
