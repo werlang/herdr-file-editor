@@ -50,18 +50,31 @@ export class TabSyntax {
    * @param {() => [number, number] | null} range The lines on screen; null stops.
    */
   update(text, language, range, cx) {
-    if (language !== this.language) {
+    if (language !== this.language || (GRAMMARS.has(language) && !this.document.grammar && !this.loadingGrammar)) {
+      const switched = language !== this.language;
       this.language = language;
-      this.document.setGrammar(null);
+      if (switched) this.document.setGrammar(null);
+      this.loadingGrammar = true;
       cx.spawn(async (taskCx) => {
         const grammar = await grammarFor(language);
+        this.loadingGrammar = false;
         if (this.language !== language || !range()) return;
         this.document.setGrammar(grammar);
+        const lines = range();
+        if (lines && this.document.grammar && !this.document.done) {
+          const started = Date.now();
+          this.document.step(lines[0], lines[1], () => Date.now() - started >= 2);
+        }
         taskCx.notify();
       });
     }
     if (text.length > MAX_CHARS) return;
-    this.document.setText(text);
+    const changed = this.document.setText(text);
+    const lines = range();
+    if (changed && lines && this.document.grammar && !this.document.done) {
+      const started = Date.now();
+      this.document.step(lines[0], lines[1], () => Date.now() - started >= 2);
+    }
     this.run(range, cx);
   }
 
