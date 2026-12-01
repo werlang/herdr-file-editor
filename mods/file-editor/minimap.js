@@ -76,11 +76,15 @@ export class Minimap {
   }
 
   get top() {
-    return this.overlay.scroll.y / this.overlay.scroll.lineHeight;
+    const visualTop = this.overlay.scroll.y / this.overlay.scroll.lineHeight;
+    return this.overlay.lineForVisualRow(visualTop);
   }
 
   get visibleLines() {
-    return Math.max(1, (this.size?.height ?? 0) / this.overlay.scroll.lineHeight);
+    const visualRows = Math.max(1, (this.size?.height ?? 0) / this.overlay.scroll.lineHeight);
+    if (!this.overlay.wrapMap) return visualRows;
+    const visualTop = this.overlay.scroll.y / this.overlay.scroll.lineHeight;
+    return Math.max(1, this.overlay.lineForVisualRow(visualTop + visualRows) - this.overlay.lineForVisualRow(visualTop));
   }
 
   get geometry() {
@@ -131,9 +135,9 @@ export class Minimap {
     });
   }
 
-  /** With wrapped lines, rows no longer map to lines, so there is no slider. */
+  /** With wrapped lines and no wrap map, rows no longer map to lines, so there is no slider. */
   wraps() {
-    return !this.overlay.rowsAreLines;
+    return !this.overlay.rowsAreLines && !this.overlay.wrapMap;
   }
 
   scrollTo(top, cx) {

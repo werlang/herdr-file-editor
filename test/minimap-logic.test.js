@@ -71,3 +71,15 @@ test("chunks are redrawn only when their lines or tokens change", () => {
   fill(edited);
   assert.deepEqual([0, 1, 2].map((i) => edited.chunks.get(i) === model.chunks.get(i)), [false, true, true]);
 });
+
+import { buildWrapMap, logicalLineForVisualRow } from "../mods/file-editor/minimap-logic.js";
+
+test("buildWrapMap and logicalLineForVisualRow map wrapped visual rows back to logical lines", () => {
+  const map = buildWrapMap(["short", "a".repeat(25), "end"], 10);
+  assert.deepEqual(map.rowStarts, [0, 1, 4]);
+  assert.equal(map.totalRows, 5);
+  assert.equal(logicalLineForVisualRow(map, 0), 0);
+  assert.equal(logicalLineForVisualRow(map, 1), 1);
+  assert.equal(logicalLineForVisualRow(map, 3), 1);
+  assert.equal(logicalLineForVisualRow(map, 4), 2);
+});

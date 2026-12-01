@@ -143,3 +143,63 @@ export function minimapLineAt(model, offset) {
   }
   return low;
 }
+
+/**
+ * Estimates visual-row positions for soft-wrapped lines given `colsPerRow`.
+ *
+ * @param {string[]} lines
+ * @param {number} colsPerRow
+ * @returns {{ colsPerRow: number, rowStarts: number[], totalRows: number }}
+ */
+export function buildWrapMap(lines, colsPerRow) {
+  const cols = Math.max(1, Math.floor(colsPerRow));
+  const rowStarts = new Array(lines.length);
+  let row = 0;
+  for (let i = 0; i < lines.length; i += 1) {
+    rowStarts[i] = row;
+    const len = lines[i].length;
+    row += len <= cols ? 1 : Math.ceil(len / cols);
+  }
+  return { colsPerRow: cols, rowStarts, totalRows: Math.max(1, row) };
+}
+
+/**
+ * Maps a 0-based visual row back to its 0-based logical line index.
+ *
+ * @param {{ rowStarts: number[], totalRows: number }} wrapMap
+ * @param {number} visualRow
+ * @returns {number}
+ */
+export function logicalLineForVisualRow(wrapMap, visualRow) {
+  const { rowStarts } = wrapMap;
+  if (!rowStarts.length) return 0;
+  const target = Math.max(0, Math.floor(visualRow));
+  let low = 0;
+  let high = rowStarts.length - 1;
+  while (low < high) {
+    const middle = Math.ceil((low + high) / 2);
+    if (rowStarts[middle] <= target) low = middle;
+    else high = middle - 1;
+  }
+  return low;
+}
+
+/**
+ * Estimates how many logical lines fit in a viewport of `visualRows` rows
+ * starting at `visualTop`. Clamps the window to the document tail so the
+ * minimap slider keeps its height when scrolled into the bottom overscroll.
+ *
+ * @param {{ rowStarts: number[], totalRows: number } | null | undefined} wrapMap
+ * @param {number} visualTop
+ * @param {number} visualRows
+ * @returns {number}
+ */
+export function wrappedVisibleLines(wrapMap, visualTop, visualRows) {
+  const rows = Math.max(1, visualRows);
+  if (!wrapMap?.rowStarts?.length || wrapMap.totalRows <= rows) return rows;
+  const startRow = Math.max(0, Math.min(visualTop, wrapMap.totalRows - rows));
+  const endRow = startRow + rows;
+  const startLine = logicalLineForVisualRow(wrapMap, startRow);
+  const endLine = endRow >= wrapMap.totalRows ? wrapMap.rowStarts.length : logicalLineForVisualRow(wrapMap, endRow);
+  return Math.max(1, endLine - startLine);
+}

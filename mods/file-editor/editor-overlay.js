@@ -9,7 +9,7 @@ import { h_flex, v_flex } from "gpui-base";
 import { settings } from "herdr";
 import { buildSyntaxTheme } from "./file-logic.js";
 import { EditorScroll, columnX, editorGutterWidth, editorLineHeight } from "./editor-scroll.js";
-import { buildMinimapModel, minimapLineAt, minimapLineOffset } from "./minimap-logic.js";
+import { buildMinimapModel, buildWrapMap, logicalLineForVisualRow, minimapLineAt, minimapLineOffset } from "./minimap-logic.js";
 import { sliceVisibleTokens } from "./syntax-overlay-logic.js";
 
 const POLL_MS = 50;
@@ -58,7 +58,7 @@ export class EditorOverlay {
    */
   sync(rendering = false) {
     const { view } = this;
-    const before = `${this.scroll.y}:${this.scroll.x}:${this.caret}:${this.scroll.known}`;
+    const before = `${this.scroll.y}:${this.scroll.x}:${this.caret}:${this.scroll.known}:${this.wrapMap?.colsPerRow ?? 0}`;
     if (this.code !== view.code) {
       this.code = view.code;
       this.caret = -1;
@@ -80,7 +80,7 @@ export class EditorOverlay {
       for (let i = 0; i < lines.length; i += 1) if (lines[i].length > longest.length) longest = lines[i];
       this.longestLine = longest;
     }
-    this.measure();
+    this.measure(rendering);
 
     const range = this.code.selected_range?.();
     if (range && range.end !== this.caret) {
@@ -90,20 +90,55 @@ export class EditorOverlay {
       this.clicked = false;
       this.caret = range.end;
       this.caretLine = line;
-      if (!first && !this.moving) this.scroll.reveal(line, cause, this.caretX(range.end));
+      if (!this.scroll.known && line === 0 && !this.scroll.folded) {
+        this.scroll.y = 0;
+        this.scroll.known = true;
+      }
+      if (!first && !this.moving) this.scroll.reveal(this.visualRowForLine(line), cause, this.caretX(range.end));
     }
-    return edited || before !== `${this.scroll.y}:${this.scroll.x}:${this.caret}:${this.scroll.known}`;
+    return edited || before !== `${this.scroll.y}:${this.scroll.x}:${this.caret}:${this.scroll.known}:${this.wrapMap?.colsPerRow ?? 0}`;
   }
 
-  measure() {
-    const { scroll } = this;
+  measure(rendering = false) {
+    const { scroll, view, model } = this;
     scroll.lineHeight = editorLineHeight(zoomOf());
     scroll.width = this.size?.width ?? 0;
     scroll.height = this.size?.height ?? 0;
-    scroll.lineCount = this.model?.lines.length ?? 1;
-    scroll.gutter = editorGutterWidth(scroll.lineCount, this.charWidth);
+    const logicalCount = model?.lines.length ?? 1;
+    scroll.gutter = editorGutterWidth(logicalCount, this.charWidth);
     scroll.longest = this.longestLine ? this.columnX(this.longestLine, this.longestLine.length) : 0;
+    const prevWrapMap = this.wrapMap;
+    const prevTopLine = scroll.lineHeight > 0 ? this.lineForVisualRow(scroll.y / scroll.lineHeight) : 0;
+    if (view.wrap && model && scroll.width > scroll.gutter + 10 && scroll.longest > scroll.width - scroll.gutter - 10) {
+      const cols = Math.max(1, Math.floor((scroll.width - scroll.gutter - 10) / (this.charWidth || DEFAULT_CHAR_WIDTH)));
+      if (this.wrapMap?.text !== model.text || this.wrapMap?.colsPerRow !== cols) {
+        if (rendering && model.text.length > RENDER_MODEL_CHARS) {
+          if (this.wrapMap?.text !== model.text) this.wrapMap = null;
+        } else {
+          this.wrapMap = { text: model.text, ...buildWrapMap(model.lines, cols) };
+        }
+      }
+      scroll.lineCount = this.wrapMap ? this.wrapMap.totalRows : logicalCount;
+    } else {
+      this.wrapMap = null;
+      scroll.lineCount = logicalCount;
+    }
+    if (this.wrapMap !== prevWrapMap && scroll.lineHeight > 0) {
+      scroll.y = this.visualRowForLine(prevTopLine) * scroll.lineHeight;
+    }
     if (scroll.height > 0) scroll.settle();
+  }
+
+  /** Maps a visual row to a logical line when soft-wrap is active. */
+  lineForVisualRow(visualRow) {
+    return this.wrapMap ? logicalLineForVisualRow(this.wrapMap, visualRow) : visualRow;
+  }
+
+  /** Maps a logical line to its starting visual row when soft-wrap is active. */
+  visualRowForLine(line) {
+    if (!this.wrapMap) return line;
+    const clamped = Math.max(0, Math.min(this.wrapMap.rowStarts.length - 1, Math.floor(line)));
+    return this.wrapMap.rowStarts[clamped] ?? line;
   }
 
   caretX(offset) {
@@ -131,8 +166,10 @@ export class EditorOverlay {
     const { scroll, model } = this;
     if (!model || scroll.height <= 0 || scroll.lineHeight <= 0) return null;
     const maxLine = Math.max(0, model.lines.length - 1);
-    const first = Math.max(0, Math.floor(scroll.y / scroll.lineHeight) - 2);
-    const last = Math.min(maxLine, Math.ceil((scroll.y + scroll.height) / scroll.lineHeight) + 2);
+    const firstRow = Math.max(0, Math.floor(scroll.y / scroll.lineHeight) - 2);
+    const lastRow = Math.max(firstRow, Math.ceil((scroll.y + scroll.height) / scroll.lineHeight) + 2);
+    const first = Math.min(maxLine, Math.max(0, Math.floor(this.lineForVisualRow(firstRow))));
+    const last = Math.min(maxLine, Math.max(first, Math.ceil(this.lineForVisualRow(lastRow))));
     return [first, last];
   }
 
@@ -162,7 +199,7 @@ export class EditorOverlay {
     this.caret = range.end;
     this.caretLine = minimapLineAt(this.model, range.end);
     // The Editor reveals the start of a range.
-    this.scroll.reveal(minimapLineAt(this.model, range.start), "set", this.caretX(range.start));
+    this.scroll.reveal(this.visualRowForLine(minimapLineAt(this.model, range.start)), "set", this.caretX(range.start));
   }
 
   lineAt(offset) {
@@ -249,6 +286,7 @@ export class EditorOverlay {
     this.sync();
     const { scroll } = this;
     if (scroll.press(at.x, at.y)) {
+      if (at.x >= scroll.width - 16 && scroll.maxY > 0) scroll.known = true;
       cx.notify();
       return;
     }
@@ -268,7 +306,10 @@ export class EditorOverlay {
     if (this.scroll.drag !== null) {
       this.scroll.dragTo(at.y);
       cx.notify();
-    } else if (this.pressed && (at.y < 0 || at.y > this.scroll.height)) {
+    } else if (
+      this.pressed &&
+      ((at.y < 0 && this.scroll.y > 0) || (at.y > this.scroll.height && this.scroll.y < this.scroll.maxY))
+    ) {
       // Selecting past an edge scrolls on a timer of the Editor's own.
       this.scroll.known = false;
     }
@@ -350,7 +391,7 @@ export class EditorOverlay {
           .on_scroll_wheel((event, cx) => this.handleWheel(event, cx))
           .on_mouse_down("left", (event, cx) => this.handlePress(event, cx))
           .on_window_mouse_move((event, cx) => this.handleMove(event, cx))
-          .on_mouse_up("left", () => this.release())
+          .on_window_mouse_up("left", () => this.release())
           .child(probe("char", "0"))
           .child(probe("tab", "\t"))
       )
@@ -377,35 +418,48 @@ export class EditorOverlay {
     const syntaxTheme = buildSyntaxTheme(t);
     const fallbackColor = t.foreground;
 
-    const rows = [];
-    for (let line = first; line <= last; line += 1) {
-      const text = model.lines[line] ?? "";
-      if (!text) continue;
-      const tokens = view.syntax?.tokensFor(line, text) ?? [];
-      const { offsetCols, spans } = sliceVisibleTokens(
-        text,
-        tokens,
-        startCol,
-        endCol,
-        syntaxTheme,
-        fallbackColor,
-        tabSize
-      );
-      if (!spans.length) continue;
-      rows.push(
-        h_flex()
-          .absolute()
-          .left(offsetCols * charWidth - scroll.x)
-          .top(line * scroll.lineHeight - scroll.y)
+    const CHUNK_ROWS = 12;
+    const chunks = [];
+    for (let start = first; start <= last; start += CHUNK_ROWS) {
+      const end = Math.min(last, start + CHUNK_ROWS - 1);
+      const rows = [];
+      for (let line = start; line <= end; line += 1) {
+        const text = model.lines[line] ?? "";
+        const row = h_flex()
+          .flex_none()
           .h(scroll.lineHeight)
           .whitespace_nowrap()
           .font_family(font)
           .text_size(13)
-          .line_height(scroll.lineHeight)
-          .children(spans.map((span) => div().text_color(span.color).child(span.text)))
+          .line_height(`${scroll.lineHeight}px`);
+        if (text) {
+          const tokens = view.syntax?.tokensFor(line, text) ?? [];
+          const { offsetCols, spans } = sliceVisibleTokens(
+            text,
+            tokens,
+            startCol,
+            endCol,
+            syntaxTheme,
+            fallbackColor,
+            tabSize
+          );
+          if (spans.length) {
+            row
+              .ml(offsetCols * charWidth - scroll.x)
+              .children(spans.map((span) => div().text_color(span.color).child(span.text)));
+          }
+        }
+        rows.push(row);
+      }
+      chunks.push(
+        v_flex()
+          .absolute()
+          .left(0)
+          .top(start * scroll.lineHeight - scroll.y)
+          .children(rows)
       );
     }
-    return layer.children(rows);
+    return layer.children(chunks);
   }
 
   renderMatches(t) {
