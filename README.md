@@ -54,6 +54,7 @@ Instead of opening raw code files inside the narrow Files panel, `file-editor` o
     - `Preview` / `Code` segmented icon switcher (`eye.svg` and `code.svg`) for Markdown, SVG, CSV, and TSV files.
     - `Zoom Controls`: `−` / percentage / `+` for raster images and SVG previews; the percentage resets to fit.
     - `Wrap Toggle`: `wrap.svg` icon button toggling soft line wrapping on and off (via button or `Alt+Z` / `Opt+Z`), remembered in shared settings (`file-editor.wrap`).
+    - `Minimap Toggle`: `minimap.svg` shows or hides the code overview (`file-editor.minimap`, on by default, hidden in panes under 480px). Click or drag it to navigate; find matches and the caret line are marked. The native editor has no scroll API, so the slider position is tracked from wheel, caret and clicks, can drift after scrollbar drags or folding until the next click, and is hidden with wrap on. Navigating moves the caret.
     - `Split Actions`: `split-right.svg` and `split-down.svg` icon buttons splitting the editor right (also `Cmd+\` / `Ctrl+\`) or down, opening the `new-pane` chooser.
     - `Find Button`: `search.svg` opening the in-editor find widget (also `Cmd+F` / `Ctrl+F`, or `F3` / `Shift+F3`).
     - `Copy Button`: `copy.svg` button copying file text to the clipboard with an instant toast notification.

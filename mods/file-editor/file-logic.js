@@ -1689,24 +1689,34 @@ function tokenizeMarkdownLine(line, state) {
  */
 export function tokenizeCodeLines(lines, language) {
   const source = Array.isArray(lines) ? lines : [];
-  const lang = typeof language === "string" ? language.toLowerCase() : "text";
+  const tokenizer = createLineTokenizer(language);
+  return source.map((line) => tokenizer.next(line));
+}
 
-  if (lang === "markdown" || lang === "mdx") {
-    const state = { fence: null };
-    return source.map((line) => tokenizeMarkdownLine(typeof line === "string" ? line : "", state));
-  }
-  if (lang === "html" || lang === "xml") {
-    const state = { inComment: false };
-    return source.map((line) => tokenizeHtmlLine(typeof line === "string" ? line : "", state));
-  }
+/**
+ * The same tokenizer one line at a time, for callers that must split the work.
+ * `state` is a flat object that can be copied to resume from that line later.
+ *
+ * @param {string} language
+ * @param {Record<string, any> | null} [resumeState] A copy of an earlier `state`.
+ * @returns {{ state: Record<string, any>, next(line: string): Array<{ text: string, token: string | null }> }}
+ */
+export function createLineTokenizer(language, resumeState = null) {
+  const lang = typeof language === "string" ? language.toLowerCase() : "text";
+  const make = (initial, tokenize) => {
+    const state = resumeState ? { ...resumeState } : initial;
+    return { state, next: (line) => tokenize(typeof line === "string" ? line : "", state) };
+  };
+
+  if (lang === "markdown" || lang === "mdx") return make({ fence: null }, tokenizeMarkdownLine);
+  if (lang === "html" || lang === "xml") return make({ inComment: false }, tokenizeHtmlLine);
 
   const profile = LANGUAGE_PROFILES[lang] || LANGUAGE_PROFILES.text;
-  if (profile === LANGUAGE_PROFILES.text) {
-    return source.map((line) => [{ text: typeof line === "string" ? line : "", token: null }]);
-  }
+  if (profile === LANGUAGE_PROFILES.text) return make({}, (line) => [{ text: line, token: null }]);
 
-  const state = { blockEnd: null, stringEnd: null, expectType: false };
-  return source.map((line) => tokenizeGenericLine(typeof line === "string" ? line : "", profile, state));
+  return make({ blockEnd: null, stringEnd: null, expectType: false }, (line, state) =>
+    tokenizeGenericLine(line, profile, state)
+  );
 }
 
 /**

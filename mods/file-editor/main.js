@@ -145,6 +145,7 @@ import {
   renderSearchSection,
   renderSidebarSectionHeader,
 } from "./find-view.js";
+import { Minimap } from "./minimap.js";
 import { renderMarkdownDocument } from "./markdown-view.js";
 import { editorPosition, planLineEdit } from "./editor-shortcuts.js";
 import {
@@ -637,6 +638,8 @@ export default class FileEditor extends View {
     const requestedMode = typeof p.viewMode === "string" ? p.viewMode : (cached?.viewMode ?? null);
     this.viewMode = defaultViewMode(this.file, requestedMode);
 
+    this.minimap = new Minimap(this);
+    this.minimap.start(cx);
     this.explicitWrap = typeof p.wrap === "boolean";
     const savedWrap = shared("file-editor.wrap");
     this.wrap = this.explicitWrap ? p.wrap : typeof cached?.wrap === "boolean" ? cached.wrap : savedWrap === true;
@@ -2173,6 +2176,26 @@ export default class FileEditor extends View {
                 .child(svg("mods/file-editor/wrap.svg").size(12))
             )
           )
+          .when(isCodeView, (e) => {
+            const on = this.minimap.enabled;
+            return e.child(
+              h_flex()
+                .id("file-editor-minimap-toggle")
+                .flex_none()
+                .w(24)
+                .h(24)
+                .items_center()
+                .justify_center()
+                .rounded(4)
+                .cursor_pointer()
+                .when(on, (btn) => btn.bg(t.selected).text_color(t.foreground))
+                .when(!on, (btn) => btn.text_color(t.dim))
+                .hover((s) => s.bg(on ? t.selected : t.hover))
+                .tooltip(on ? "Hide minimap" : "Show minimap")
+                .on_click((_e, cx) => this.minimap.toggle(cx))
+                .child(svg("mods/file-editor/minimap.svg").size(12))
+            );
+          })
           .child(
             h_flex()
               .id("file-editor-split-right")
@@ -2276,9 +2299,12 @@ export default class FileEditor extends View {
                       : isSvg
                         ? this.renderSvgView(t)
                         : this.renderSpreadsheetView(t)
-                    : this.find?.open && !this.find.editing
-                      ? renderFindCodeView(this, t, codeFont)
-                      : this.renderCodeView(t)
+                    : this.minimap.wrap(
+                        this.find?.open && !this.find.editing
+                          ? renderFindCodeView(this, t, codeFont)
+                          : this.renderCodeView(t),
+                        t
+                      )
           )
           .when(this.find?.open && !this.isImage, (el) => el.child(renderFindBar(this, t)))
           .when(this.gotoLineOpen, (el) => el.child(this.renderGotoLine(t)))
@@ -3211,7 +3237,7 @@ export default class FileEditor extends View {
       .id("file-editor-goto-line")
       .absolute()
       .top(8)
-      .right(12)
+      .right(12 + this.minimap.inset)
       .w(260)
       .max_w("92%")
       .p(8)
@@ -3505,7 +3531,7 @@ export default class FileEditor extends View {
     if (this.closed || !this.find?.open || this.find.editing) return;
     const zoom = Number(settings()?.zoom) || 1;
     const localX = (Number(event?.local_position?.x) || 0) / zoom;
-    if (this.tabViewport?.width && localX >= this.tabViewport.width - 14) return;
+    if (this.tabViewport?.width && localX >= this.tabViewport.width - this.minimap.inset - 14) return;
 
     const localY = (Number(event?.local_position?.y) || 0) / zoom - 7;
     const baseLine = Number.isFinite(this.findVisibleStart) ? this.findVisibleStart : 0;

@@ -195,7 +195,7 @@ export function renderFindBar(view, t) {
     .id("file-find-widget")
     .absolute()
     .top(8)
-    .right(16)
+    .right(16 + (view.minimap?.inset ?? 0))
     .w(446)
     .max_w("92%")
     .p(5)
