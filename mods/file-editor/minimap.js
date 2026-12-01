@@ -113,7 +113,11 @@ export class Minimap {
     this.build(cx);
     if (this.inFindView) {
       try {
-        this.top = view.findScrollHandle.offset().y / FIND_LINE_HEIGHT;
+        // The measured height, not the nominal one: a fraction of a pixel per
+        // line adds up to dozens of lines deep in a file.
+        const handle = view.findScrollHandle;
+        const height = handle.content_size().height;
+        if (height > 0) this.top = (handle.offset().y / height) * this.model.lines.length;
       } catch {}
       // Leaving the find view restores its scroll through the caret.
       this.caretOffset = -1;
