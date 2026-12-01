@@ -201,7 +201,7 @@ export class Minimap {
    * @param {import("gpui-kit").Element} content
    */
   wrap(content, t, font) {
-    this.overlay.sync();
+    this.overlay.sync(true);
     return h_flex()
       .relative()
       .flex_1()

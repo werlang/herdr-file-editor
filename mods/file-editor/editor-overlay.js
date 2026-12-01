@@ -14,6 +14,10 @@ const POLL_MS = 50;
 const PROBE_CHARS = 400;
 const DEFAULT_CHAR_WIDTH = 7.8;
 const MAX_BOXES = 400;
+/** Characters a render may turn into a new model; more waits for the timer. */
+const RENDER_MODEL_CHARS = 100_000;
+/** Longer lines with tabs or wide characters are not measured one by one. */
+const MEASURED_CHARS = 2000;
 /** Time for the Editor to lay out after a caret command, and after it is made. */
 const STEP_MS = 24;
 const LAYOUT_MS = 80;
@@ -63,9 +67,13 @@ export class EditorOverlay {
     if (!this.code) return false;
     const text = view.preparedText ?? "";
     const edited = this.model?.text !== text;
+    if (edited && rendering && text.length > RENDER_MODEL_CHARS) return false;
     if (edited) {
       this.model = buildMinimapModel(text, this.model);
-      this.longestLine = this.model.lines.reduce((best, line) => (line.length > best.length ? line : best), "");
+      const { lines } = this.model;
+      let longest = "";
+      for (let i = 0; i < lines.length; i += 1) if (lines[i].length > longest.length) longest = lines[i];
+      this.longestLine = longest;
     }
     this.measure();
 
@@ -89,13 +97,22 @@ export class EditorOverlay {
     scroll.height = this.size?.height ?? 0;
     scroll.lineCount = this.model?.lines.length ?? 1;
     scroll.gutter = editorGutterWidth(scroll.lineCount, this.charWidth);
-    scroll.longest = this.longestLine ? columnX(this.longestLine, this.longestLine.length, this.charWidth, this.tabWidth) : 0;
+    scroll.longest = this.longestLine ? this.columnX(this.longestLine, this.longestLine.length) : 0;
     if (scroll.height > 0) scroll.settle();
   }
 
   caretX(offset) {
     const line = minimapLineAt(this.model, offset);
-    return columnX(this.model.lines[line], offset - this.model.starts[line], this.charWidth, this.tabWidth);
+    return this.columnX(this.model.lines[line], offset - this.model.starts[line]);
+  }
+
+  /** Position of a column. Plain text, or a very long line, is a multiplication. */
+  columnX(text, column) {
+    if (text !== this.flatText) {
+      this.flatText = text;
+      this.flat = text.length > MEASURED_CHARS || !/[^\x20-\x7e]/.test(text);
+    }
+    return this.flat ? Math.min(column, text.length) * this.charWidth : columnX(text, column, this.charWidth, this.tabWidth);
   }
 
   /** Whether rows on screen are lines of the buffer, one for one. */
@@ -311,8 +328,14 @@ export class EditorOverlay {
       const match = matches[i];
       if (match.line > last) break;
       const text = model.lines[match.line] ?? "";
-      const left = columnX(text, match.column, this.charWidth, this.tabWidth);
-      const right = columnX(text, match.column + match.length, this.charWidth, this.tabWidth);
+      const left = this.columnX(text, match.column);
+      if (left > scroll.x + scroll.width) {
+        if (match.line === last || model.lines.length === 1) break;
+        continue;
+      }
+      if (this.flat && left + match.length * this.charWidth < scroll.x) continue;
+      const right = this.columnX(text, match.column + match.length);
+      if (right < scroll.x) continue;
       const current = i === find.current;
       boxes.push(
         div()
