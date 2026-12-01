@@ -170,28 +170,37 @@ const dirtyFileKeys = new Set();
 const MAX_CACHED_FILE_STATES = 15;
 
 /**
+ * Where the find and replace chords apply. The native text input binds some of
+ * them itself at its own depth, so each alternative reaches `Input` to outrank
+ * it; the bare parent covers previews. Contexts must be spelled out because a
+ * view that nests one between `FileEditor` and `Input` may not match the first.
+ */
+const FIND_KEY_CONTEXT = "FileEditorCode > Input || FileEditorFind > Input || FileEditor > Input || FileEditor";
+
+/**
  * Installs the mod's app-wide key bindings exactly once per process. They are
  * app state, not view state: binding them from every tab/pane init would grow
- * the keymap with duplicate chords for the life of the process.
+ * the keymap with duplicate chords for the life of the process. Bump the flag's
+ * version when a binding changes, so a live mod reload installs it.
  *
  * @param {import("gpui-kit").ViewContext} cx
  */
 function ensureFileEditorKeyBindings(cx) {
-  if (globalThis.__fileEditorKeyBindingsInstalled === true) return;
+  if (globalThis.__fileEditorKeyBindingsV2Installed === true) return;
   try {
     // Match the native Input context for shortcuts that override its keys.
     // Go to Line also matches the parent context when a preview has focus.
     cx.bind_keys([
-      { keystroke: "cmd-f", action: "file-editor.find", context: "FileEditor" },
-      { keystroke: "ctrl-f", action: "file-editor.find", context: "FileEditor" },
+      { keystroke: "cmd-f", action: "file-editor.find", context: FIND_KEY_CONTEXT },
+      { keystroke: "ctrl-f", action: "file-editor.find", context: FIND_KEY_CONTEXT },
       { keystroke: "cmd-g", action: "file-editor.find-next", context: "FileEditor" },
       { keystroke: "ctrl-g", action: "file-editor.goto-line", context: "FileEditor > Input || FileEditor" },
       { keystroke: "cmd-shift-g", action: "file-editor.find-prev", context: "FileEditor" },
       { keystroke: "ctrl-shift-g", action: "file-editor.find-prev", context: "FileEditor" },
       { keystroke: "f3", action: "file-editor.find-next", context: "FileEditor" },
       { keystroke: "shift-f3", action: "file-editor.find-prev", context: "FileEditor" },
-      { keystroke: "cmd-alt-f", action: "file-editor.replace", context: "FileEditor" },
-      { keystroke: "ctrl-h", action: "file-editor.replace", context: "FileEditor" },
+      { keystroke: "cmd-alt-f", action: "file-editor.replace", context: FIND_KEY_CONTEXT },
+      { keystroke: "ctrl-h", action: "file-editor.replace", context: FIND_KEY_CONTEXT },
       { keystroke: "escape", action: "file-editor.find-close", context: "FileEditorFind" },
       { keystroke: "escape", action: "file-editor.goto-line-close", context: "FileEditorGotoLine > Input" },
       { keystroke: "alt-up", action: "file-editor.move-line-up", context: "FileEditorCode > Input" },
@@ -203,7 +212,7 @@ function ensureFileEditorKeyBindings(cx) {
       { keystroke: "cmd-shift-f", action: "file-editor.search", context: "FilesPane" },
       { keystroke: "ctrl-shift-f", action: "file-editor.search", context: "FilesPane" },
     ]);
-    globalThis.__fileEditorKeyBindingsInstalled = true;
+    globalThis.__fileEditorKeyBindingsV2Installed = true;
   } catch {}
 }
 

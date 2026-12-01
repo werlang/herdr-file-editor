@@ -62,7 +62,7 @@ Instead of opening raw code files inside the narrow Files panel, `file-editor` o
 - **Live Disk Watching & Polling**:
   - Integrates with `watchFolder` off the UI thread and a 1.5s disk change poll so external modifications by agents or tools automatically update the open tab without clobbering unsaved edits.
 - **Find in File**:
-  - `Cmd+F` / `Ctrl+F` (or `F3` / `Shift+F3`, or the `search.svg` toolbar button) opens a VS Code-style find bar docked over the editor: focused query input, `Aa` match case, `ab` whole word, `.*` regex (also `Alt+C` / `Alt+W` / `Alt+R`), an `N of M` counter, previous/next, and close. Current Herdr's native editor consumes the Cmd+F key press, so the tab opens find on the key release; F3 remains the immediate key-down path.
+  - `Cmd+F` / `Ctrl+F` (or `F3` / `Shift+F3`, or the `search.svg` toolbar button) opens a VS Code-style find bar docked over the editor: focused query input, `Aa` match case, `ab` whole word, `.*` regex (also `Alt+C` / `Alt+W` / `Alt+R`), an `N of M` counter, previous/next, and close.
   - `Enter` / `Shift+Enter` and `F3` / `Shift+F3` step through matches with wrap-around; `Cmd/Ctrl+G` / `Cmd/Ctrl+Shift+G` are also bound but the native editor may take the unmodified chords first. `Esc` closes and returns to the native editor.
   - Every match is highlighted in distinct colors (`t.ansi3` for matches, `t.accent` for the current match) and the current one scrolls into view as you type or step. Clicking anywhere in the code or closing find (`Esc` / `×`) switches automatically to the editable native `Editor` at that line/match, and refocusing the find bar returns to the highlighted view; editing updates match counts live. Regex `^`/`$` anchor at every line, whole-word matches backtrack through alternations (`foo|foobar`), and invalid regexes show `Invalid regex` with a red input border instead of throwing. Images disable find.
   - A chevron at the left of the find bar expands a VS Code-style replace row: replace input, `AB` preserve-case toggle, Replace and Replace All. `Cmd+Alt+F` / `Ctrl+H` opens it directly. While the replace input is focused, `Enter` replaces the current match and moves to the next, `Cmd+Enter` / `Ctrl+Alt+Enter` replaces all, and `Cmd+Shift+1` / `Cmd+Alt+Enter` are also accepted. The expanded state, last replacement and preserve-case flag persist in `shared("file-editor.find")`.
@@ -228,7 +228,7 @@ In Go to Line, enter a line number or a `line:column` position such as `42:8`. P
 
 | Action | Shortcut |
 | --- | --- |
-| Find in file | `Ctrl+F`, `F3` / `Shift+F3`, or the search toolbar button. `Cmd+F` also opens the mod's search when Herdr passes it through. |
+| Find in file | `Cmd+F` / `Ctrl+F`, `F3` / `Shift+F3`, or the search toolbar button |
 | Find and replace in file | `Cmd+Alt+F` / `Ctrl+H` |
 | Replace current match (replace input focused) | `Enter`, or `Cmd+Shift+1` |
 | Replace all in file (replace input focused) | `Cmd+Enter`, `Ctrl+Alt+Enter`, or `Cmd+Alt+Enter` |

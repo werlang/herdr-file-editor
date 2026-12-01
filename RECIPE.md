@@ -103,7 +103,7 @@ Inside any Herdr sidebar, split pane, or dedicated tab:
 - `node --test test/` passes all unit tests.
 - `sync.sh` synchronizes the mod to `~/.config/herdr-app/mods/file-editor`.
 - Clicking files in the Files browser opens dedicated Herdr tabs rather than replacing the directory tree.
-- `Cmd+F` / `Ctrl+F` (on key release, because the native editor consumes the press) or `F3` / `Shift+F3` opens the find widget while the editor is focused, highlights matches, steps with wrap-around, and `Esc` returns to the editor with unsaved edits intact.
+- `Cmd+F` / `Ctrl+F` or `F3` / `Shift+F3` opens the find widget while the editor is focused, highlights matches, steps with wrap-around, and `Esc` returns to the editor with unsaved edits intact.
 - `Cmd+Alt+F` / `Ctrl+H` opens the replace row; Replace/Replace All edit the buffer, mark the tab dirty, leave the disk untouched until save, and `Cmd+Z` restores the previous text while find is open.
 - `Cmd+Shift+F` expands SEARCH, results group by file, and clicking a match opens the file at that match through the find prop.
 - SEARCH replace shows the inline strike/insert diff, Replace/Dismiss hover actions, and a confirmation dialog for multi-file runs; the write re-reads each file, skips dirty open tabs and files changed on disk, then re-runs the search.
