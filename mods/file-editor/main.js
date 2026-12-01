@@ -1794,20 +1794,12 @@ export default class FileEditor extends View {
   }
 
   /**
-   * Cmd/Ctrl + wheel zooms the picture instead of scrolling it. Plain wheel
-   * scrolling keeps panning the zoomed canvas, which is what overflow_scrollbar
-   * owns. The wheel bounds are the preview viewport itself, so they also give
-   * the pixel sizing path an exact pane size without waiting for a pointer move.
+   * Cmd/Ctrl + wheel zooms the picture. Plain wheel scrolling pans the zoomed canvas.
    *
    * @param {import("gpui-kit").ScrollWheelEvent} event
    * @param {import("gpui-kit").Context} cx
    */
   handlePictureWheel(event, cx) {
-    const bounds = event.bounds;
-    if (bounds) {
-      this.pictureViewport = { width: Math.round(bounds.width), height: Math.round(bounds.height) };
-      this.tabViewport = this.pictureViewport;
-    }
     const modifiers = event.modifiers || {};
     if (!modifiers.platform && !modifiers.control) {
       if (this.imageZoom > 1) {
@@ -1831,21 +1823,21 @@ export default class FileEditor extends View {
   }
 
   /**
-   * Remembers the tab's bounds as the viewport, so the pixel-based fit and scroll math
-   * have the real pane size. Called from pointer events on the tab root.
+   * Measures the content below the header for preview fit and scroll math.
+   * The header can grow when its action buttons wrap.
    *
-   * @param {{ width: number, height: number } | undefined} bounds
+   * @param {{ width: number, height: number }} size Content size reported by GPUI.
    * @param {import("gpui-kit").Context} cx
    */
-  rememberViewport(bounds, cx) {
-    if (!bounds) return;
-    const width = Math.round(bounds.width);
-    const height = Math.max(1, Math.round(bounds.height - HEADER_HEIGHT));
+  rememberViewport(size, cx) {
+    const zoom = Number(settings()?.zoom) || 1;
+    const width = Math.round(size.width / zoom);
+    const height = Math.max(1, Math.round(size.height / zoom));
     const previous = this.tabViewport;
     if (previous && previous.width === width && previous.height === height) return;
     this.tabViewport = { width, height };
-    if (this.showsPicturePreview()) {
-      this.pictureViewport = { width, height };
+    if (this.isImage || this.isSvg) {
+      this.pictureViewport = this.tabViewport;
     }
     this.updateCachedTabState({ tabViewport: this.tabViewport, pictureViewport: this.pictureViewport });
     if (this.showsPicturePreview() || this.hasPreviewToggle() || this.isXlsx) {
@@ -1999,7 +1991,7 @@ export default class FileEditor extends View {
   }
 
   /**
-   * Renders the full-size file editor tab (header toolbar + code or markdown view).
+   * Renders the file editor with a toolbar that wraps in narrow panes.
    *
    * @param {import("gpui-kit").ViewContext} cx
    * @returns {import("gpui-kit").Element}
@@ -2043,9 +2035,7 @@ export default class FileEditor extends View {
       .on_action("file-editor.goto-line", (_event, cx) => this.openGotoLine(cx))
       .on_key_down((event, cx) => this.handleKeyDown(event, cx))
       .on_key_up((event, cx) => this.handleKeyUp(event, cx))
-      .on_mouse_move((event, cx) => this.rememberViewport(event?.bounds, cx))
-      .on_mouse_down("left", (event, cx) => {
-        this.rememberViewport(event?.bounds, cx);
+      .on_mouse_down("left", () => {
         if (!this.code && !this.isImage && !this.isXlsx) this.focusHandle?.focus();
         setShared("file-editor.activeFile", { root: this.root, file: this.file });
         const paneId = this.findCurrentPaneId();
@@ -2053,317 +2043,260 @@ export default class FileEditor extends View {
       })
       .child(
         h_flex()
-          .h(HEADER_HEIGHT)
+          .min_h(HEADER_HEIGHT)
           .flex_none()
+          .flex_wrap()
           .px(12)
-          .gap(8)
+          .py(6)
+          .gap_x(8)
+          .gap_y(4)
           .items_center()
           .bg(t.chrome)
           .border_b(1)
           .border_color(t.border)
-          .child(image(fileIconPath(base, isLightColor(t.background))).size(14).flex_none())
           .child(
             h_flex()
-              .items_center()
-              .gap(6)
+              // Reserve room for the filename before moving the actions to a new row.
+              .flex_1()
+              .flex_basis(208)
               .min_w(0)
+              .items_center()
+              .gap(8)
+              .child(image(fileIconPath(base, isLightColor(t.background))).size(14).flex_none())
               .child(
-                div()
-                  .min_w(0)
-                  .font_semibold()
-                  .text_size(12.5)
-                  .truncate()
-                  .when(preview, (el) => el.italic())
-                  .when(preview, (el) => el.text_color(t.dim))
-                  .when(preview, (el) => el.tooltip("Preview tab — double-click the file in the Explorer to keep it open"))
-                  .child(base)
-              )
-              .when(this.dirty, (el) =>
-                el.child(
-                  div()
-                    .size(6)
-                    .rounded_full()
-                    .bg(t.accent)
-                    .tooltip("Unsaved changes")
-                )
-              )
-          )
-          .when(!this.isImage && !this.isXlsx, (e) =>
-            e.child(
-              h_flex()
-                .id("file-editor-copy")
-                .flex_none()
-                .w(24)
-                .h(24)
-                .items_center()
-                .justify_center()
-                .rounded(4)
-                .cursor_pointer()
-                .hover((s) => s.bg(t.hover))
-                .text_color(t.muted)
-                .tooltip("Copy file content")
-                .on_click((_e, cx) => {
-                  const textToCopy = this.code ? this.code.value() : (this.rawText ?? "");
-                  cx.write_to_clipboard(textToCopy);
-                  notify({ title: "File copied", body: base, level: "success", timeout: 1500 });
-                })
-                .child(svg("mods/file-editor/copy.svg").size(12))
-            )
-          )
-          .child(div().flex_1().min_w(0).truncate().text_size(10.5).text_color(t.dim).child(dir))
-          .child(
-            h_flex()
-              .flex_none()
-              .h(24)
-              .items_center()
-              .px(6)
-              .rounded(4)
-              .bg(t.raised)
-              .text_size(10)
-              .text_color(t.muted)
-              .child(lineLabel)
-          )
-          .when(this.isReadonly(), (e) =>
-            e.child(
-              h_flex()
-                .id("file-editor-readonly")
-                .flex_none()
-                .w(24)
-                .h(24)
-                .items_center()
-                .justify_center()
-                .rounded(4)
-                .bg(t.raised)
-                .text_color(t.dim)
-                .tooltip(this.readonlyReason() || "Read-only")
-                .child(svg("mods/file-editor/lock.svg").size(12))
-            )
-          )
-          .when(!this.isReadonly(), (e) =>
-            e.child(
-              h_flex()
-                .id("file-editor-save")
-                .flex_none()
-                .w(24)
-                .h(24)
-                .items_center()
-                .justify_center()
-                .rounded(4)
-                .when(this.dirty && !this.saving, (btn) =>
-                  btn
-                    .bg(t.accent)
-                    .text_color(t.background)
-                    .cursor_pointer()
-                    .hover((s) => s.opacity(0.85))
-                    .tooltip("Save changes (Cmd+S)")
-                    .on_click((_e, cx) => this.saveFile(cx))
-                )
-                .when(!this.dirty && !this.saving, (btn) =>
-                  btn
-                    .bg(t.raised)
-                    .text_color(t.dim)
-                    .cursor_default()
-                    .tooltip("No unsaved changes")
-                )
-                .when(this.saving, (btn) =>
-                  btn
-                    .bg(t.raised)
-                    .text_color(t.dim)
-                    .cursor_default()
-                    .tooltip("Saving…")
-                )
-                .child(svg("mods/file-editor/save.svg").size(12))
-            )
-          )
-          .when(hasPreview, (e) =>
-            e.child(
-              h_flex()
-                .flex_none()
-                .items_center()
-                .gap(1)
-                .p(2)
-                .rounded(6)
-                .bg(t.raised)
-                .child(
-                  h_flex()
-                    .id("file-view-preview")
-                    .w(20)
-                    .h(20)
-                    .flex_none()
-                    .items_center()
-                    .justify_center()
-                    .rounded(4)
-                    .cursor_pointer()
-                    .when(this.viewMode === "preview", (btn) => btn.bg(t.selected).text_color(t.foreground))
-                    .when(this.viewMode !== "preview", (btn) => btn.text_color(t.dim))
-                    .hover((s) => s.bg(this.viewMode === "preview" ? t.selected : t.hover))
-                    .tooltip(isSvg ? "Rendered SVG preview" : isMarkdown ? "Rendered Markdown preview" : "Rendered CSV/TSV table preview")
-                    .on_click((_e, cx) => this.setViewMode("preview", cx))
-                    .child(svg("mods/file-editor/eye.svg").size(12))
-                )
-                .child(
-                  h_flex()
-                    .id("file-view-code")
-                    .w(20)
-                    .h(20)
-                    .flex_none()
-                    .items_center()
-                    .justify_center()
-                    .rounded(4)
-                    .cursor_pointer()
-                    .when(this.viewMode === "code", (btn) => btn.bg(t.selected).text_color(t.foreground))
-                    .when(this.viewMode !== "code", (btn) => btn.text_color(t.dim))
-                    .hover((s) => s.bg(this.viewMode === "code" ? t.selected : t.hover))
-                    .tooltip("Raw code and syntax view")
-                    .on_click((_e, cx) => this.setViewMode("code", cx))
-                    .child(svg("mods/file-editor/code.svg").size(12))
-                )
-            )
-          )
-          .when(this.showsPicturePreview(), (e) => e.child(this.renderZoomControls(t)))
-          .when(!this.isImage, (e) =>
-            e.child(
-              h_flex()
-                .id("file-editor-find")
-                .flex_none()
-                .w(24)
-                .h(24)
-                .items_center()
-                .justify_center()
-                .rounded(4)
-                .cursor_pointer()
-                .when(this.find?.open, (btn) => btn.bg(t.selected).text_color(t.foreground))
-                .when(!this.find?.open, (btn) => btn.text_color(t.dim))
-                .hover((s) => s.bg(this.find?.open ? t.selected : t.hover))
-                .tooltip("Find in file (Cmd+F / F3)")
-                .on_click((_e, cx) => this.openFind(cx, { seedSelection: true }))
-                .child(svg("mods/file-editor/search.svg").size(12))
-            )
-          )
-          .when(isCodeView, (e) =>
-            e.child(
-              h_flex()
-                .id("file-editor-wrap")
-                .flex_none()
-                .w(24)
-                .h(24)
-                .items_center()
-                .justify_center()
-                .rounded(4)
-                .cursor_pointer()
-                .when(this.wrap, (btn) => btn.bg(t.selected).text_color(t.foreground))
-                .when(!this.wrap, (btn) => btn.text_color(t.dim))
-                .hover((s) => s.bg(this.wrap ? t.selected : t.hover))
-                .tooltip(
-                  this.wrap
-                    ? "Wrap long lines to pane width (Alt+Z)"
-                    : "Scroll lines horizontally (Alt+Z)"
-                )
-                .on_click((_e, cx) => this.setWrap(!this.wrap, cx))
-                .child(svg("mods/file-editor/wrap.svg").size(12))
-            )
-          )
-          .when(isCodeView && this.colorPolicy() === "ask" && Boolean(this.code), (e) => {
-            const on = this.editorInputs?.colored === true;
-            return e.child(
-              h_flex()
-                .id("file-editor-colors")
-                .flex_none()
-                .h(24)
-                .px(6)
-                .items_center()
-                .rounded(4)
-                .cursor_pointer()
-                .text_size(10)
-                .when(on, (btn) => btn.bg(t.selected).text_color(t.foreground))
-                .when(!on, (btn) => btn.text_color(t.dim))
-                .hover((s) => s.bg(on ? t.selected : t.hover))
-                .tooltip(
-                  on
-                    ? "Turn syntax colors off to type faster"
-                    : "Syntax colors are off because they would slow typing in a file this large. Click to turn them on"
-                )
-                .on_click((_e, cx) => this.toggleColors(cx))
-                .child(on ? "Colors on" : "Colors off")
-            );
-          })
-          .when(isCodeView, (e) => {
-            const on = this.minimap.enabled;
-            return e.child(
-              h_flex()
-                .id("file-editor-minimap-toggle")
-                .flex_none()
-                .w(24)
-                .h(24)
-                .items_center()
-                .justify_center()
-                .rounded(4)
-                .cursor_pointer()
-                .when(on, (btn) => btn.bg(t.selected).text_color(t.foreground))
-                .when(!on, (btn) => btn.text_color(t.dim))
-                .hover((s) => s.bg(on ? t.selected : t.hover))
-                .tooltip(on ? "Hide minimap" : "Show minimap")
-                .on_click((_e, cx) => this.minimap.toggle(cx))
-                .child(svg("mods/file-editor/minimap.svg").size(12))
-            );
-          })
-          .child(
-            h_flex()
-              .id("file-editor-split-right")
-              .flex_none()
-              .w(24)
-              .h(24)
-              .items_center()
-              .justify_center()
-              .rounded(4)
-              .cursor_pointer()
-              .hover((s) => s.bg(t.hover))
-              .text_color(t.dim)
-              .tooltip("Split right (Cmd+\\)")
-              .on_click((_e, cx) => this.splitPane("right", cx))
-              .child(svg("mods/file-editor/split-right.svg").size(13))
-          )
-          .child(
-            h_flex()
-              .id("file-editor-split-down")
-              .flex_none()
-              .w(24)
-              .h(24)
-              .items_center()
-              .justify_center()
-              .rounded(4)
-              .cursor_pointer()
-              .hover((s) => s.bg(t.hover))
-              .text_color(t.dim)
-              .tooltip("Split down")
-              .on_click((_e, cx) => this.splitPane("down", cx))
-              .child(svg("mods/file-editor/split-down.svg").size(13))
-          )
-          .child(
-            h_flex()
-              .id("file-editor-refresh")
-              .flex_none()
-              .w(24)
-              .h(24)
-              .items_center()
-              .justify_center()
-              .rounded(4)
-              .cursor_pointer()
-              .hover((s) => s.bg(t.hover))
-              .text_color(t.accent)
-              .tooltip("Reload file from disk")
-              .on_click((_e, cx) => {
-                this.dirty = false;
-                this.loadFile(cx);
-              })
-              .child(svg("mods/file-editor/refresh.svg").size(12))
-          )
-          .when(
-            this.isInSplitTab(),
-            (el) =>
-              el.child(
                 h_flex()
-                  .id("file-editor-close-pane")
+                  .items_center()
+                  .gap(6)
+                  .min_w(0)
+                  .child(
+                    div()
+                      .min_w(0)
+                      .font_semibold()
+                      .text_size(12.5)
+                      .truncate()
+                      .when(preview, (el) => el.italic())
+                      .when(preview, (el) => el.text_color(t.dim))
+                      .tooltip(preview ? `${base} — double-click the file in the Explorer to keep it open` : base)
+                      .child(base)
+                  )
+                  .when(this.dirty, (el) =>
+                    el.child(
+                      div()
+                        .size(6)
+                        .flex_none()
+                        .rounded_full()
+                        .bg(t.accent)
+                        .tooltip("Unsaved changes")
+                    )
+                  )
+              )
+              .when(!this.isImage && !this.isXlsx, (e) =>
+                e.child(
+                  h_flex()
+                    .id("file-editor-copy")
+                    .flex_none()
+                    .w(24)
+                    .h(24)
+                    .items_center()
+                    .justify_center()
+                    .rounded(4)
+                    .cursor_pointer()
+                    .hover((s) => s.bg(t.hover))
+                    .text_color(t.muted)
+                    .tooltip("Copy file content")
+                    .on_click((_e, cx) => {
+                      const textToCopy = this.code ? this.code.value() : (this.rawText ?? "");
+                      cx.write_to_clipboard(textToCopy);
+                      notify({ title: "File copied", body: base, level: "success", timeout: 1500 });
+                    })
+                    .child(svg("mods/file-editor/copy.svg").size(12))
+                )
+              )
+              .child(div().flex_1().min_w(0).truncate().text_size(10.5).text_color(t.dim).child(dir))
+              .child(
+                h_flex()
+                  .min_w(0)
+                  .h(24)
+                  .items_center()
+                  .px(6)
+                  .rounded(4)
+                  .bg(t.raised)
+                  .text_size(10)
+                  .text_color(t.muted)
+                  .tooltip(lineLabel)
+                  .child(div().min_w(0).truncate().child(lineLabel))
+              )
+          )
+          .child(
+            h_flex()
+              .flex_none()
+              .max_w_full()
+              .flex_wrap()
+              .items_center()
+              .gap(4)
+              .when(this.isReadonly(), (e) =>
+                e.child(
+                  h_flex()
+                    .id("file-editor-readonly")
+                    .flex_none()
+                    .w(24)
+                    .h(24)
+                    .items_center()
+                    .justify_center()
+                    .rounded(4)
+                    .bg(t.raised)
+                    .text_color(t.dim)
+                    .tooltip(this.readonlyReason() || "Read-only")
+                    .child(svg("mods/file-editor/lock.svg").size(12))
+                )
+              )
+              .when(!this.isReadonly(), (e) =>
+                e.child(
+                  h_flex()
+                    .id("file-editor-save")
+                    .flex_none()
+                    .w(24)
+                    .h(24)
+                    .items_center()
+                    .justify_center()
+                    .rounded(4)
+                    .when(this.dirty && !this.saving, (btn) =>
+                      btn
+                        .bg(t.accent)
+                        .text_color(t.background)
+                        .cursor_pointer()
+                        .hover((s) => s.opacity(0.85))
+                        .tooltip("Save changes (Cmd+S)")
+                        .on_click((_e, cx) => this.saveFile(cx))
+                    )
+                    .when(!this.dirty && !this.saving, (btn) =>
+                      btn
+                        .bg(t.raised)
+                        .text_color(t.dim)
+                        .cursor_default()
+                        .tooltip("No unsaved changes")
+                    )
+                    .when(this.saving, (btn) =>
+                      btn
+                        .bg(t.raised)
+                        .text_color(t.dim)
+                        .cursor_default()
+                        .tooltip("Saving…")
+                    )
+                    .child(svg("mods/file-editor/save.svg").size(12))
+                )
+              )
+              .when(hasPreview, (e) =>
+                e.child(
+                  h_flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(1)
+                    .p(2)
+                    .rounded(6)
+                    .bg(t.raised)
+                    .child(
+                      h_flex()
+                        .id("file-view-preview")
+                        .w(20)
+                        .h(20)
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .rounded(4)
+                        .cursor_pointer()
+                        .when(this.viewMode === "preview", (btn) => btn.bg(t.selected).text_color(t.foreground))
+                        .when(this.viewMode !== "preview", (btn) => btn.text_color(t.dim))
+                        .hover((s) => s.bg(this.viewMode === "preview" ? t.selected : t.hover))
+                        .tooltip(isSvg ? "Rendered SVG preview" : isMarkdown ? "Rendered Markdown preview" : "Rendered CSV/TSV table preview")
+                        .on_click((_e, cx) => this.setViewMode("preview", cx))
+                        .child(svg("mods/file-editor/eye.svg").size(12))
+                    )
+                    .child(
+                      h_flex()
+                        .id("file-view-code")
+                        .w(20)
+                        .h(20)
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .rounded(4)
+                        .cursor_pointer()
+                        .when(this.viewMode === "code", (btn) => btn.bg(t.selected).text_color(t.foreground))
+                        .when(this.viewMode !== "code", (btn) => btn.text_color(t.dim))
+                        .hover((s) => s.bg(this.viewMode === "code" ? t.selected : t.hover))
+                        .tooltip("Raw code and syntax view")
+                        .on_click((_e, cx) => this.setViewMode("code", cx))
+                        .child(svg("mods/file-editor/code.svg").size(12))
+                    )
+                )
+              )
+              .when(this.showsPicturePreview(), (e) => e.child(this.renderZoomControls(t)))
+              .when(!this.isImage, (e) =>
+                e.child(
+                  h_flex()
+                    .id("file-editor-find")
+                    .flex_none()
+                    .w(24)
+                    .h(24)
+                    .items_center()
+                    .justify_center()
+                    .rounded(4)
+                    .cursor_pointer()
+                    .when(this.find?.open, (btn) => btn.bg(t.selected).text_color(t.foreground))
+                    .when(!this.find?.open, (btn) => btn.text_color(t.dim))
+                    .hover((s) => s.bg(this.find?.open ? t.selected : t.hover))
+                    .tooltip("Find in file (Cmd+F / F3)")
+                    .on_click((_e, cx) => this.openFind(cx, { seedSelection: true }))
+                    .child(svg("mods/file-editor/search.svg").size(12))
+                )
+              )
+              .when(isCodeView, (e) =>
+                e.child(
+                  h_flex()
+                    .id("file-editor-wrap")
+                    .flex_none()
+                    .w(24)
+                    .h(24)
+                    .items_center()
+                    .justify_center()
+                    .rounded(4)
+                    .cursor_pointer()
+                    .when(this.wrap, (btn) => btn.bg(t.selected).text_color(t.foreground))
+                    .when(!this.wrap, (btn) => btn.text_color(t.dim))
+                    .hover((s) => s.bg(this.wrap ? t.selected : t.hover))
+                    .tooltip(
+                      this.wrap
+                        ? "Wrap long lines to pane width (Alt+Z)"
+                        : "Scroll lines horizontally (Alt+Z)"
+                    )
+                    .on_click((_e, cx) => this.setWrap(!this.wrap, cx))
+                    .child(svg("mods/file-editor/wrap.svg").size(12))
+                )
+              )
+              .when(isCodeView, (e) => {
+                const on = this.minimap.enabled;
+                return e.child(
+                  h_flex()
+                    .id("file-editor-minimap-toggle")
+                    .flex_none()
+                    .w(24)
+                    .h(24)
+                    .items_center()
+                    .justify_center()
+                    .rounded(4)
+                    .cursor_pointer()
+                    .when(on, (btn) => btn.bg(t.selected).text_color(t.foreground))
+                    .when(!on, (btn) => btn.text_color(t.dim))
+                    .hover((s) => s.bg(on ? t.selected : t.hover))
+                    .tooltip(on ? "Hide minimap" : "Show minimap")
+                    .on_click((_e, cx) => this.minimap.toggle(cx))
+                    .child(svg("mods/file-editor/minimap.svg").size(12))
+                );
+              })
+              .child(
+                h_flex()
+                  .id("file-editor-split-right")
                   .flex_none()
                   .w(24)
                   .h(24)
@@ -2371,19 +2304,76 @@ export default class FileEditor extends View {
                   .justify_center()
                   .rounded(4)
                   .cursor_pointer()
-                  .hover((s) => s.bg(t.hover).text_color(t.foreground))
+                  .hover((s) => s.bg(t.hover))
                   .text_color(t.dim)
-                  .tooltip("Close pane")
-                  .on_click((_e, cx) => this.closePane(cx))
-                  .child(svg("mods/file-editor/close.svg").size(12))
+                  .tooltip("Split right (Cmd+\\)")
+                  .on_click((_e, cx) => this.splitPane("right", cx))
+                  .child(svg("mods/file-editor/split-right.svg").size(13))
+              )
+              .child(
+                h_flex()
+                  .id("file-editor-split-down")
+                  .flex_none()
+                  .w(24)
+                  .h(24)
+                  .items_center()
+                  .justify_center()
+                  .rounded(4)
+                  .cursor_pointer()
+                  .hover((s) => s.bg(t.hover))
+                  .text_color(t.dim)
+                  .tooltip("Split down")
+                  .on_click((_e, cx) => this.splitPane("down", cx))
+                  .child(svg("mods/file-editor/split-down.svg").size(13))
+              )
+              .child(
+                h_flex()
+                  .id("file-editor-refresh")
+                  .flex_none()
+                  .w(24)
+                  .h(24)
+                  .items_center()
+                  .justify_center()
+                  .rounded(4)
+                  .cursor_pointer()
+                  .hover((s) => s.bg(t.hover))
+                  .text_color(t.accent)
+                  .tooltip("Reload file from disk")
+                  .on_click((_e, cx) => {
+                    this.dirty = false;
+                    this.loadFile(cx);
+                  })
+                  .child(svg("mods/file-editor/refresh.svg").size(12))
+              )
+              .when(
+                this.isInSplitTab(),
+                (el) =>
+                  el.child(
+                    h_flex()
+                      .id("file-editor-close-pane")
+                      .flex_none()
+                      .w(24)
+                      .h(24)
+                      .items_center()
+                      .justify_center()
+                      .rounded(4)
+                      .cursor_pointer()
+                      .hover((s) => s.bg(t.hover).text_color(t.foreground))
+                      .text_color(t.dim)
+                      .tooltip("Close pane")
+                      .on_click((_e, cx) => this.closePane(cx))
+                      .child(svg("mods/file-editor/close.svg").size(12))
+                  )
               )
           )
       )
       .child(
         v_flex()
+          .id("file-editor-content")
           .relative()
           .flex_1()
           .min_h(0)
+          .on_size_change((size, cx) => this.rememberViewport(size, cx))
           .child(
             Boolean(this.fileError)
               ? v_flex()
