@@ -13,7 +13,7 @@
 import { div, PathBuilder } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { settings, setShared, shared } from "herdr";
-import { buildSyntaxTheme, detectLanguage } from "./file-logic.js";
+import { buildSyntaxTheme, syntaxColor } from "./file-logic.js";
 import { FIND_LINE_HEIGHT } from "./find-logic.js";
 import {
   MINIMAP_CHUNK,
@@ -40,6 +40,10 @@ const SLICE_MS = 5;
 const SLICE_PAUSE_MS = 12;
 const MAX_MATCH_MARKS = 500;
 
+/** Maps each color name to itself, so `syntaxColor` answers which one a token uses. */
+const PAINT_KEYS = Object.fromEntries(Object.keys(buildSyntaxTheme()).map((key) => [key, key]));
+const paintKey = (token) => syntaxColor(PAINT_KEYS, token);
+
 export class Minimap {
   /** @param {Record<string, any>} view The owning FileEditor view. */
   constructor(view) {
@@ -52,6 +56,7 @@ export class Minimap {
     this.model = null;
     this.code = null;
     this.hovered = false;
+    this.tokensFor = (line, text) => view.syntax?.tokensFor(line, text) ?? [];
   }
 
   get enabled() {
@@ -130,9 +135,8 @@ export class Minimap {
       this.drag = null;
     }
     const text = view.preparedText ?? "";
-    const { language } = detectLanguage(view.file);
-    if (this.model?.text === text && this.model.language === language) return false;
-    this.model = buildMinimapModel(text, language, this.model);
+    if (this.model?.text === text) return false;
+    this.model = buildMinimapModel(text, this.model);
     return true;
   }
 
@@ -143,18 +147,24 @@ export class Minimap {
     return [Math.floor(offset / chunk), Math.floor((offset + (this.size?.height ?? 0)) / chunk)];
   }
 
+  /** The lines on screen in the strip. */
+  get lineRange() {
+    const [first, last] = this.model ? this.chunkRange : [0, 0];
+    return [first * MINIMAP_CHUNK, (last + 1) * MINIMAP_CHUNK - 1];
+  }
+
   /** Fills the chunks on screen in short slices. */
   build(cx) {
-    if (this.building || missingMinimapChunk(this.model, ...this.chunkRange) < 0) return;
+    if (this.building || missingMinimapChunk(this.model, ...this.chunkRange, this.tokensFor) < 0) return;
     this.building = true;
     cx.timer.after(SLICE_PAUSE_MS, (sliceCx) => {
       this.building = false;
       if (this.view.closed || !this.shown || !this.model) return;
       const started = Date.now();
       do {
-        const index = missingMinimapChunk(this.model, ...this.chunkRange);
+        const index = missingMinimapChunk(this.model, ...this.chunkRange, this.tokensFor);
         if (index < 0) break;
-        const chunk = fillMinimapChunk(this.model, index);
+        const chunk = fillMinimapChunk(this.model, index, this.tokensFor);
         chunk.paths ??= this.buildPaths(chunk.runs);
       } while (Date.now() - started < SLICE_MS);
       sliceCx.notify();
@@ -408,8 +418,8 @@ export class Minimap {
       .h(rows * MINIMAP_LINE_HEIGHT)
       .opacity(0.7)
       .children(
-        paths.map(({ token, path }) =>
-          globalThis.window.paint_path(path, (token && syntax[token]) || t.foreground).absolute().inset_0()
+        paths.map(({ color: key, path }) =>
+          globalThis.window.paint_path(path, key ? syntax[key] : t.foreground).absolute().inset_0()
         )
       );
   }
@@ -420,13 +430,14 @@ export class Minimap {
     const x = (column) => `${(column / MINIMAP_COLUMNS) * 100}%`;
     const y = (pixels) => `${(pixels / (MINIMAP_CHUNK * MINIMAP_LINE_HEIGHT)) * 100}%`;
     for (const { row, column, length, token } of runs) {
-      if (!builders.has(token)) builders.set(token, PathBuilder.fill());
+      const key = paintKey(token);
+      if (!builders.has(key)) builders.set(key, PathBuilder.fill());
       const x0 = x(column);
       const x1 = x(column + length);
       const y0 = y(row * MINIMAP_LINE_HEIGHT);
       const y1 = y(row * MINIMAP_LINE_HEIGHT + 2);
-      builders.get(token).add_polygon([[x0, y0], [x1, y0], [x1, y1], [x0, y1]], true);
+      builders.get(key).add_polygon([[x0, y0], [x1, y0], [x1, y1], [x0, y1]], true);
     }
-    return [...builders].map(([token, builder]) => ({ token, path: builder.build() }));
+    return [...builders].map(([color, builder]) => ({ color, path: builder.build() }));
   }
 }

@@ -50,40 +50,31 @@ test("revealLine scrolls only as far as needed", () => {
 });
 
 test("line and offset lookups agree", () => {
-  const model = buildMinimapModel("ab\n\ncde\n", "text");
+  const model = buildMinimapModel("ab\n\ncde\n");
   for (let line = 0; line < 4; line += 1) assert.equal(minimapLineAt(model, minimapLineOffset(model, line)), line);
   assert.equal(minimapLineAt(model, 999), 3);
 });
 
-/** Fills the chunks of a range, as the background slices do. */
-function fill(model, first, last) {
-  const filled = [];
-  for (;;) {
-    const index = missingMinimapChunk(model, first, last);
-    if (index < 0) return filled;
-    fillMinimapChunk(model, index);
-    filled.push(index);
-    assert.ok(filled.length < 100, "filling must settle");
-  }
-}
+test("chunks are redrawn only when their lines or tokens change", () => {
+  const lines = Array.from({ length: MINIMAP_CHUNK * 3 }, (_, i) => `line ${i}`);
+  const tokens = new Map();
+  const tokensFor = (line) => tokens.get(line) ?? [];
+  const fill = (model) => {
+    const filled = [];
+    for (let index; (index = missingMinimapChunk(model, 0, 9, tokensFor)) >= 0; ) {
+      fillMinimapChunk(model, index, tokensFor);
+      filled.push(index);
+    }
+    return filled;
+  };
+  const model = buildMinimapModel(lines.join("\n"));
+  assert.deepEqual(fill(model), [0, 1, 2]);
+  tokens.set(MINIMAP_CHUNK, [{ text: "line 12", token: "comment" }]);
+  assert.deepEqual(fill(model), [1]);
+  assert.equal(model.chunks.get(1).runs[0].token, "comment");
 
-const tokensOf = (model, index) => [...new Set(model.chunks.get(index).runs.map((run) => run.token))];
-
-test("chunks carry multi-line state and correct a guess made after a jump", () => {
-  const lines = ["/*", ...Array.from({ length: MINIMAP_CHUNK * 4 }, () => "word")];
-  const model = buildMinimapModel(lines.join("\n"), "js");
-  fill(model, 2, 3);
-  assert.notDeepEqual(tokensOf(model, 2), ["comment"]);
-  fill(model, 0, 3);
-  for (const index of [0, 1, 2, 3]) assert.deepEqual(tokensOf(model, index), ["comment"]);
-});
-
-test("an edit reuses every chunk it does not affect", () => {
-  const lines = Array.from({ length: MINIMAP_CHUNK * 4 }, (_, i) => `const v${i} = ${i};`);
-  const first = buildMinimapModel(lines.join("\n"), "js");
-  fill(first, 0, 9);
-  lines[MINIMAP_CHUNK] = "changed();";
-  const edited = buildMinimapModel(lines.join("\n"), "js", first);
-  fill(edited, 0, 9);
-  assert.deepEqual([0, 1, 2, 3].map((i) => edited.chunks.get(i) === first.chunks.get(i)), [true, false, true, true]);
+  lines[0] = "edited";
+  const edited = buildMinimapModel(lines.join("\n"), model);
+  fill(edited);
+  assert.deepEqual([0, 1, 2].map((i) => edited.chunks.get(i) === model.chunks.get(i)), [false, true, true]);
 });

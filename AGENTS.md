@@ -48,7 +48,7 @@ The mod operates in two distinct modes based on whether `props().file` is provid
      - For XLSX/XLSM workbooks (`.xlsx`, `.xlsm`): a preview-only table with worksheet tabs, read-only semantics, and no Code toggle because the workbook is binary.
      - For raster images and SVG previews: zoom controls (`−`, percentage, `+`), a reset-to-fit percentage button, and Cmd/Ctrl + wheel zooming. Zoom runs from 25% to 400%; 100% fits the picture to the pane and larger levels scroll in both directions.
      - In Code view: `Wrap` icon toggle button (`wrap.svg`, and `Alt+Z` / `Opt+Z` keyboard shortcut) toggling soft wrapping on `EditorState` and persisting to `shared("file-editor.wrap")`.
-     - In Code view: minimap toggle (`shared("file-editor.minimap")`). `minimap.js` draws cached `paint_path` chunks and tracks the native editor's top line by observation (pass-through wheel layer, caret reveal, click correction) because `EditorState` has no scroll API; it scrolls by placing the caret. The host aborts long renders and handlers, so only on-screen chunks are filled, in timed slices outside `render()` (`build`), and reused by content; `createLineTokenizer` makes tokenizing resumable. `minimap-logic.js` holds the pure, tested model and geometry.
+     - In Code view: minimap toggle (`shared("file-editor.minimap")`). `minimap.js` draws cached `paint_path` chunks and tracks the native editor's top line by observation (pass-through wheel layer, caret reveal, click correction) because `EditorState` has no scroll API; it scrolls by placing the caret. The host aborts long script turns (50 ms render, 500 ms event), so only on-screen chunks are filled, in timed slices outside `render()` (`build`), and redrawn when their tokens change. `minimap-logic.js` holds the pure, tested model and geometry.
      - `Split right` and `Split down` icon buttons (`split-right.svg`, `split-down.svg`, and `Cmd+\` / `Ctrl+\` keyboard shortcut) splitting the editor pane with `new-pane` chooser (or terminal if `new-pane` is missing).
      - Copy button next to the file name writing current text to the clipboard with a toast notification.
      - Refresh button (`refresh.svg`) reloading from disk and discarding uncommitted edits; automatic background watcher (`watchFolder`) and 1.5s disk change poller update files live when modified by agents, git, or external processes without clobbering dirty edits.
@@ -79,6 +79,18 @@ The mod operates in two distinct modes based on whether `props().file` is provid
 
 ---
 
+## Syntax Highlighting
+
+Herdr's native `Editor` highlights with syntect. The find view and minimap must match it, so they run a port of the same parser over the same grammars:
+
+- `syntax-engine.js`: port of syntect 5.3.0's `parse_line`. Keep it structurally close to `parser.rs`.
+- `syntax-document.js`: incremental tokens for one buffer. Visible lines first, edits reparse until the state converges. `syntax.js` loads grammars and drives it in 6 ms slices. Never tokenize in `render()`.
+- `grammars/*.json`: generated; never edit by hand. Rebuild with `node scripts/build-grammars.mjs <syntect>/assets/default_newlines.packdump` when Herdr changes its syntect version. Untranslatable regexes fail the build.
+- Colors come from `buildSyntaxTheme`, which is also passed to the native `Editor`; resolve tokens with `syntaxColor`. Languages syntect lacks (Swift, Kotlin, Dockerfile, CMake) are plain in both.
+- `\w`, `\d` and `\b` are ASCII for speed, the one known difference (non-ASCII identifiers).
+
+---
+
 ## GPUI Invariants & Safety Rules
 
 - **No `null` or `undefined` in `.child()`**: Re-rendering aborts with an error banner if null/undefined is passed to `.child()`. Always use `.when(cond, el => el.child(...))`.
@@ -96,11 +108,12 @@ Run the automated test suite and mod validator:
 herdr-app check mods/file-editor && node --test test/
 ```
 
-- `mods/file-editor/file-logic.js`: Pure functions for path splitting, language detection, view mode defaults, file text preparation, SVG preview preparation (`prepareSvgPreview`, `prepareSvgPreviewInfo`), raster image dimensions (`imageHeaderSize`), picture zoom levels (`normalizeImageZoom`, `stepImageZoom`, `imageZoomPercent`), Markdown block parsing, syntax theming (`buildSyntaxTheme`, `tokenizeCodeLines`), location resolution, tab resolution, file icon choice (`fileIconPath`), spreadsheet file classification (`spreadsheetKind`, `isCsvFile`, `isXlsxFile`), and Files context-menu placement (`resolveFilesMenuPosition`, zoom-aware so the menu stays under the pointer). Icons in `mods/file-editor/icons/` are full-color SVGs from Material Icon Theme (MIT, license in `icons/LICENSE.txt`), drawn with `image()` so their colors survive; `svg()` would tint them with the text color.
+- `mods/file-editor/file-logic.js`: Pure functions for path splitting, language detection, view mode defaults, file text preparation, SVG preview preparation (`prepareSvgPreview`, `prepareSvgPreviewInfo`), raster image dimensions (`imageHeaderSize`), picture zoom levels (`normalizeImageZoom`, `stepImageZoom`, `imageZoomPercent`), Markdown block parsing, syntax theming (`buildSyntaxTheme`, `syntaxColor`), location resolution, tab resolution, file icon choice (`fileIconPath`), spreadsheet file classification (`spreadsheetKind`, `isCsvFile`, `isXlsxFile`), and Files context-menu placement (`resolveFilesMenuPosition`, zoom-aware so the menu stays under the pointer). Icons in `mods/file-editor/icons/` are full-color SVGs from Material Icon Theme (MIT, license in `icons/LICENSE.txt`), drawn with `image()` so their colors survive; `svg()` would tint them with the text color.
 - `mods/file-editor/spreadsheet.js`: Pure CSV/TSV and XLSX/XLSM parsing plus table geometry (`parseDelimitedText`, `parseXlsxWorkbook`, `visibleColumnRange`, `visibleRowRange`), testable in Node and independent of GPUI/Herdr.
 - `mods/file-editor/find-logic.js`: Pure find/search/replace engine: literal/regex/whole-word/case query building, match scanning with line/column ids, counter labels, step-with-wrap, query → line lookup, line highlight segments, syntax/match segment merging (`mergeSyntaxSegments`), context trimming, glob parsing/matching, rg JSON and grep output parsing (including astral/CJK byte offsets and BOM normalization), grep re-matching, grouping/capping, sidebar sections, find props, replacement expansion (`expandReplacement` with `$0` and backslash-preserving unknown escapes), preserve case (`applyPreserveCase`), back-to-front application (`applyReplacements`), single replace + next selection (`replaceSingleMatch`), inline diff segments, safe file-replace planning (`planFileReplacements` with BOM handling, `selectFreshMatches`, `collectReplaceTargets`), read safety (`classifyReplacementRead`), dirty-state safety (`isDirtyFileState`), windowing (`searchWindow`) and confirmation text.
 - `mods/file-editor/find-view.js`: GPUI rendering for the find bar and replace row, the highlighted find view (`renderFindCodeView`), and the SEARCH sidebar section (replace row, inline diff, hover actions, manual windowed results).
-- `test/file-logic.test.js`: Unit tests verifying contract, edge cases, and boundaries with `node:test` and `node:assert/strict`, including the find-view syntax tokenizer (`tokenizeCodeLines`) and its cross-line state.
+- `test/file-logic.test.js`: Unit tests verifying contract, edge cases, and boundaries with `node:test` and `node:assert/strict`.
+- `test/syntax.test.js`: grammar, engine, incremental-document (random edits against a fresh parse) and regex-translation tests.
 - `test/spreadsheet.test.js`: CSV quoting/delimiter/cap tests, XLSX fixture coverage (ZIP + shared strings + styles + sheet relationships), and virtualization geometry tests.
 - `test/find-logic.test.js`: Unit tests for the match engine, regex builder, globs, rg/grep parsing, grouping/capping, counter/step/wrap, context trimming, syntax/match segment merging, search props, replacement expansion, preserve case, CRLF/unicode/adjacent/overlapping replacement, single-match next selection, inline diff segments, safe file-replace planning, read-safety classification, dirty-state detection, search windowing, astral/CJK/BOM handling, >5,000-match replacement and confirmation text.
 

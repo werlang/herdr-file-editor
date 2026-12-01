@@ -54,7 +54,6 @@ import {
   readonlyReason,
   shouldReloadWatchedFile,
   buildSyntaxTheme,
-  tokenizeCodeLines,
   resolveLocationState,
   resolveFileTab,
   isTabMatchingFile,
@@ -148,6 +147,7 @@ import {
   renderSidebarSectionHeader,
 } from "./find-view.js";
 import { Minimap } from "./minimap.js";
+import { TabSyntax } from "./syntax.js";
 import { renderMarkdownDocument } from "./markdown-view.js";
 import { editorPosition, planLineEdit } from "./editor-shortcuts.js";
 import {
@@ -572,7 +572,6 @@ export default class FileEditor extends View {
     } catch {}
     this.findScrollHandle = null;
     this.findUndo = [];
-    this.findSyntax = null;
     for (const input of [this.searchInput, this.searchReplaceInput, this.includeInput, this.excludeInput]) {
       try {
         input?.release();
@@ -651,6 +650,8 @@ export default class FileEditor extends View {
 
     this.minimap = new Minimap(this);
     this.minimap.start(cx);
+    this.syntax = new TabSyntax();
+    cx.timer.every(100, (timerCx) => this.updateSyntax(timerCx));
     this.explicitWrap = typeof p.wrap === "boolean";
     const savedWrap = shared("file-editor.wrap");
     this.wrap = this.explicitWrap ? p.wrap : typeof cached?.wrap === "boolean" ? cached.wrap : savedWrap === true;
@@ -729,7 +730,6 @@ export default class FileEditor extends View {
     this.findVisibleStart = 0;
     this.findVisibleEnd = 0;
     this.findScrollHandle = VirtualListScrollHandle.new();
-    this.findSyntax = null;
     this.findInput = InputState.new({ placeholder: "Find", value: this.find.query });
     this.findInput.on("change", (_event, eventCx) => this.handleFindInputChange(eventCx));
     this.findInput.on("submit", (event, eventCx) => this.stepFind(event?.shift ? -1 : 1, eventCx));
@@ -3513,7 +3513,6 @@ export default class FileEditor extends View {
     this.find.editing = false;
     this.pendingFindLine = null;
     this.findUndo = [];
-    this.findSyntax = null;
     if (options.focus !== false) {
       if (!wasEditing) {
         const activeRange = activeMatch
@@ -3556,6 +3555,19 @@ export default class FileEditor extends View {
       }
     }
     return offset;
+  }
+
+  /** Keeps the colors of the find view and the minimap current while either shows. */
+  updateSyntax(cx) {
+    const range = () => {
+      if (this.closed || !this.showsCodeView() || this.preparedText === null || this.isBinary) return null;
+      const spans = [];
+      if (this.minimap.shown) spans.push(this.minimap.lineRange);
+      if (this.find?.open && !this.find.editing) spans.push([this.findVisibleStart, this.findVisibleEnd]);
+      // The minimap's lines include the editor's, so one span usually covers both.
+      return spans.length ? [Math.min(...spans.map((s) => s[0])), Math.max(...spans.map((s) => s[1]))] : null;
+    };
+    if (range()) this.syntax.update(this.preparedText, detectLanguage(this.file).language, range, cx);
   }
 
   /**
@@ -3661,14 +3673,6 @@ export default class FileEditor extends View {
     const pendingOffset = this.pendingFindOffset ?? null;
     this.pendingFindOffset = null;
     const source = this.findSourceText();
-    const language = detectLanguage(this.file).language;
-    if (!this.findSyntax || this.findSyntax.text !== source || this.findSyntax.language !== language) {
-      this.findSyntax = {
-        text: source,
-        language,
-        lines: tokenizeCodeLines(source.split("\n"), language),
-      };
-    }
     const result = findMatches(source, this.find.query, {
       caseSensitive: this.find.caseSensitive,
       wholeWord: this.find.wholeWord,

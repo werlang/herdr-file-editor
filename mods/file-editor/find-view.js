@@ -28,9 +28,8 @@ import {
   fileIconPath,
   isLightColor,
   buildSyntaxTheme,
-  detectLanguage,
   resolveAbsolutePath,
-  tokenizeCodeLines,
+  syntaxColor,
 } from "./file-logic.js";
 
 /** Height of a Files pane section header, in pixels. */
@@ -433,8 +432,11 @@ function renderFindLine(index, lineText, tokenLine, matches, current, isCurrentL
               )
               .when(segment.highlight && segment.current, (el) => el.rounded(2).bg(t.accent).text_color(t.background))
               .when(!segment.highlight, (el) =>
-                el.text_color((segment.token && syntax[segment.token]) || t.foreground)
+                el.text_color(syntaxColor(syntax, segment.token) ?? t.foreground)
               )
+              // Weight and slant the native Editor gives Markdown.
+              .when(segment.token === "heading" || segment.token === "strong", (el) => el.font_bold())
+              .when(segment.token === "emphasis", (el) => el.italic())
           )
         )
     );
@@ -459,17 +461,8 @@ export function renderFindCodeView(view, t, codeFont) {
   const current = view.find?.current ?? -1;
   const currentLine = matches[current]?.line ?? -1;
   const scrollColumn = view.find?.scrollColumn ?? 0;
-  const language = detectLanguage(view.file).language;
   const syntax = buildSyntaxTheme(t);
   const gutterWidth = findGutterWidth(lineCount);
-
-  let tokenLines = view.findSyntax?.text === text && view.findSyntax?.language === language
-    ? view.findSyntax.lines
-    : null;
-  if (!tokenLines) {
-    tokenLines = tokenizeCodeLines(lines, language);
-    view.findSyntax = { text, language, lines: tokenLines };
-  }
 
   return v_flex()
     .id("file-find-code")
@@ -495,7 +488,7 @@ export function renderFindCodeView(view, t, codeFont) {
               renderFindLine(
                 index,
                 lines[index] ?? "",
-                tokenLines[index] ?? [],
+                view.syntax?.tokensFor(index, lines[index] ?? "") ?? [],
                 matches,
                 current,
                 index === currentLine,

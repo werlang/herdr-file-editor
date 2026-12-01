@@ -3,8 +3,6 @@
  * and line numbers are zero-based.
  */
 
-import { createLineTokenizer } from "./file-logic.js";
-
 export const MINIMAP_WIDTH = 92;
 export const MINIMAP_LINE_HEIGHT = 3;
 export const MINIMAP_COLUMNS = 84;
@@ -12,10 +10,7 @@ export const MINIMAP_COLUMNS = 84;
 export const MINIMAP_CHUNK = 12;
 /** Panes narrower than this keep their whole width for the text. */
 export const MINIMAP_MIN_PANE_WIDTH = 480;
-/** Larger files skip syntax coloring so typing stays responsive. */
-const TOKENIZE_MAX_CHARS = 300_000;
 const TAB_COLUMNS = 4;
-const MAX_LINE_CHARS = 160;
 
 /**
  * Splits a buffer into lines. Chunks are filled later, on demand and a few per
@@ -23,10 +18,9 @@ const MAX_LINE_CHARS = 160;
  * earlier buffers, which are drawn until replaced and reused when unchanged.
  *
  * @param {string} text
- * @param {string} language
  * @param {Record<string, any> | null} [previous]
  */
-export function buildMinimapModel(text, language, previous = null) {
+export function buildMinimapModel(text, previous = null) {
   const lines = text.split("\n");
   const starts = new Array(lines.length);
   let offset = 0;
@@ -34,50 +28,42 @@ export function buildMinimapModel(text, language, previous = null) {
     starts[i] = offset;
     offset += lines[i].length + 1;
   }
-  const old = new Map();
-  if (previous?.language === language) {
-    for (const [index, chunk] of previous.old) old.set(index, chunk);
-    for (const [index, chunk] of previous.chunks) old.set(index, chunk);
-  }
-  return { text, language, lines, starts, chunks: new Map(), old };
+  return { text, lines, starts, chunks: new Map(), old: new Map([...(previous?.old ?? []), ...(previous?.chunks ?? [])]) };
 }
 
-/** The first chunk of `first..last` that still has to be filled, or -1. */
-export function missingMinimapChunk(model, first, last) {
+/** What a chunk is drawn from: each line's tokens, or its text while it has none. */
+function chunkSource(model, index, tokensFor) {
+  const base = index * MINIMAP_CHUNK;
+  return model.lines.slice(base, base + MINIMAP_CHUNK).map((line, row) => {
+    const tokens = tokensFor(base + row, line);
+    return tokens.length ? tokens : line;
+  });
+}
+
+const sameSource = (a, b) => a.length === b.length && a.every((line, row) => line === b[row]);
+
+/** The first chunk of `first..last` whose lines changed since it was filled, or -1. */
+export function missingMinimapChunk(model, first, last, tokensFor) {
   const end = Math.min(last, Math.ceil(model.lines.length / MINIMAP_CHUNK) - 1);
   for (let index = Math.max(0, first); index <= end; index += 1) {
-    const before = model.chunks.get(index - 1);
     const chunk = model.chunks.get(index);
-    // A chunk colored before the one above it was known may have guessed wrong.
-    if (!chunk || (before && chunk.start !== before.endKey)) return index;
+    if (!chunk || !sameSource(chunk.source, chunkSource(model, index, tokensFor))) return index;
   }
   return -1;
 }
 
-/**
- * Fills one chunk. Its syntax state comes from the chunk above when that one is
- * known; a jump into the middle of a file starts fresh.
- *
- * @param {Record<string, any>} model
- * @param {number} index
- * @returns {Record<string, any>} The chunk; `runs` is its ink.
- */
-export function fillMinimapChunk(model, index) {
-  const before = model.chunks.get(index - 1);
-  const language = model.text.length <= TOKENIZE_MAX_CHARS ? model.language : "text";
-  const base = index * MINIMAP_CHUNK;
-  const lines = model.lines.slice(base, base + MINIMAP_CHUNK).map((line) => line.slice(0, MAX_LINE_CHARS));
-  const source = lines.join("\n");
-  const tokenizer = createLineTokenizer(language, before?.end ?? null);
-  const start = before?.endKey ?? JSON.stringify(tokenizer.state);
-  const old = model.old.get(index);
+/** Fills one chunk. Its `runs` are its ink. */
+export function fillMinimapChunk(model, index, tokensFor) {
+  const source = chunkSource(model, index, tokensFor);
+  const old = model.chunks.get(index) ?? model.old.get(index);
   let chunk = old;
-  if (!old || old.source !== source || old.start !== start) {
+  if (!old || !sameSource(old.source, source)) {
     const runs = [];
-    lines.forEach((line, row) => {
-      for (const run of minimapRuns(tokenizer.next(line))) runs.push({ row, ...run });
+    source.forEach((line, row) => {
+      const tokens = typeof line === "string" ? [{ text: line, token: null }] : line;
+      for (const run of minimapRuns(tokens)) runs.push({ row, ...run });
     });
-    chunk = { source, start, runs, end: { ...tokenizer.state }, endKey: JSON.stringify(tokenizer.state) };
+    chunk = { source, runs };
   }
   model.chunks.set(index, chunk);
   return chunk;
