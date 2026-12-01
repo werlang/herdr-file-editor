@@ -2,38 +2,27 @@
  * The code minimap: a colored overview of the file beside the editor, with a
  * slider over the lines on screen.
  *
- * The native Editor neither reports nor accepts a scroll position. The top line
- * is therefore tracked: wheel events are observed through a pass-through layer,
- * caret moves apply the editor's own reveal rule, and each plain click corrects
- * the estimate from the caret line under the pointer. Scrolling to a line means
- * putting the caret on the line that must come into view. The find view has a
- * real scroll handle, which is used directly.
+ * The Editor's scroll position comes from `EditorOverlay`. Scrolling to a line
+ * means putting the caret on the line that must come into view.
  */
 
 import { div, PathBuilder } from "gpui-kit";
-import { h_flex, v_flex } from "gpui-base";
+import { h_flex } from "gpui-base";
 import { settings, setShared, shared } from "herdr";
 import { buildSyntaxTheme, syntaxColor } from "./file-logic.js";
-import { FIND_LINE_HEIGHT } from "./find-logic.js";
 import {
   MINIMAP_CHUNK,
   MINIMAP_COLUMNS,
   MINIMAP_LINE_HEIGHT,
   MINIMAP_MIN_PANE_WIDTH,
   MINIMAP_WIDTH,
-  buildMinimapModel,
   fillMinimapChunk,
   minimapGeometry,
-  minimapLineAt,
-  minimapLineOffset,
   minimapTopForSlider,
   missingMinimapChunk,
-  revealLine,
 } from "./minimap-logic.js";
 
 const SHARED_KEY = "file-editor.minimap";
-/** Space above the editor's first line. */
-const EDITOR_PADDING = 7;
 const POLL_MS = 100;
 /** Script time one background slice may take, and the pause between slices. */
 const SLICE_MS = 5;
@@ -48,13 +37,8 @@ export class Minimap {
   /** @param {Record<string, any>} view The owning FileEditor view. */
   constructor(view) {
     this.view = view;
-    this.top = 0;
-    this.caretLine = 0;
-    this.caretOffset = -1;
     this.size = null;
     this.drag = null;
-    this.model = null;
-    this.code = null;
     this.hovered = false;
     this.tokensFor = (line, text) => view.syntax?.tokensFor(line, text) ?? [];
   }
@@ -83,12 +67,20 @@ export class Minimap {
     return this.shown ? MINIMAP_WIDTH : 0;
   }
 
-  get inFindView() {
-    return this.view.find?.open === true && !this.view.find.editing;
+  get overlay() {
+    return this.view.overlay;
+  }
+
+  get model() {
+    return this.overlay.model;
+  }
+
+  get top() {
+    return this.overlay.scroll.y / this.overlay.scroll.lineHeight;
   }
 
   get visibleLines() {
-    return Math.max(1, ((this.size?.height ?? 0) - EDITOR_PADDING) / FIND_LINE_HEIGHT);
+    return Math.max(1, (this.size?.height ?? 0) / this.overlay.scroll.lineHeight);
   }
 
   get geometry() {
@@ -100,48 +92,11 @@ export class Minimap {
     });
   }
 
-  /** Starts following the caret and the find view's scroll position. */
+  /** Starts filling the strip as it scrolls and changes. */
   start(cx) {
-    cx.timer.every(POLL_MS, (timerCx) => this.poll(timerCx));
-  }
-
-  poll(cx) {
-    const { view } = this;
-    if (view.closed || !this.shown) return;
-    const before = `${this.top}:${this.caretLine}`;
-    const changed = this.refreshModel();
-    this.build(cx);
-    if (this.inFindView) {
-      try {
-        // The measured height, not the nominal one: a fraction of a pixel per
-        // line adds up to dozens of lines deep in a file.
-        const handle = view.findScrollHandle;
-        const height = handle.content_size().height;
-        if (height > 0) this.top = (handle.offset().y / height) * this.model.lines.length;
-      } catch {}
-      // Leaving the find view restores its scroll through the caret.
-      this.caretOffset = -1;
-    } else {
-      this.followCaret();
-    }
-    this.clampTop();
-    if (changed || before !== `${this.top}:${this.caretLine}`) cx.notify();
-  }
-
-  /** Rebuilds the overview when the buffer is not the one it was made from. */
-  refreshModel() {
-    const { view } = this;
-    if (this.code !== view.code) {
-      // A new native editor starts at the top.
-      if (this.code) this.top = 0;
-      this.code = view.code;
-      this.caretOffset = -1;
-      this.drag = null;
-    }
-    const text = view.preparedText ?? "";
-    if (this.model?.text === text) return false;
-    this.model = buildMinimapModel(text, this.model);
-    return true;
+    cx.timer.every(POLL_MS, (timerCx) => {
+      if (!this.view.closed && this.shown && this.model) this.build(timerCx);
+    });
   }
 
   /** The chunks on screen. Only these are ever filled. */
@@ -176,76 +131,17 @@ export class Minimap {
     });
   }
 
-  followCaret() {
-    const range = this.code?.selected_range?.();
-    if (!range || range.end === this.caretOffset) return;
-    const first = this.caretOffset < 0;
-    this.caretOffset = range.end;
-    this.caretLine = minimapLineAt(this.model, range.end);
-    // The initial caret has not scrolled anything; a later move reveals it.
-    if (!first && !this.drag) this.top = revealLine(this.top, this.caretLine, this.visibleLines);
-  }
-
-  clampTop() {
-    this.top = Math.max(0, Math.min(this.geometry.maxTop, this.top));
-  }
-
-  handleWheel(event, cx) {
-    if (!this.model) return;
-    const zoom = Number(settings()?.zoom) || 1;
-    const lines = event.delta_lines?.y ?? (Number(event.delta?.y) || 0) / zoom / FIND_LINE_HEIGHT;
-    if (!lines) return;
-    this.top -= lines;
-    this.clampTop();
-    cx.notify();
-  }
-
-  /** A plain click tells exactly which line is under the pointer. */
-  syncFromClick(event, cx) {
-    const localY = event?.local_position?.y;
-    if (!this.model || this.wraps() || !Number.isFinite(localY)) return;
-    const row = Math.floor((localY / (Number(settings()?.zoom) || 1) - EDITOR_PADDING) / FIND_LINE_HEIGHT);
-    cx.timer.after(30, (timerCx) => {
-      const range = this.view.closed || this.inFindView ? null : this.view.code?.selected_range?.();
-      if (!range || range.start !== range.end) return;
-      this.refreshModel();
-      this.caretOffset = range.end;
-      this.caretLine = minimapLineAt(this.model, range.end);
-      const implied = this.caretLine - row;
-      // Keep the sub-line part of a good estimate; replace a wrong one.
-      if (Math.abs(implied - this.top) > 1) this.top = implied;
-      this.clampTop();
-      timerCx.notify();
-    });
-  }
-
   /** With wrapped lines, rows no longer map to lines, so there is no slider. */
   wraps() {
-    return this.view.wrap === true && !this.inFindView;
+    return !this.overlay.rowsAreLines;
   }
 
   scrollTo(top, cx) {
-    const before = this.top;
-    this.top = top;
-    this.clampTop();
-    const line = Math.round(this.top);
-    if (this.inFindView) {
-      try {
-        this.view.findScrollHandle.scroll_to_item(line, "top");
-      } catch {}
-    } else if (this.code?.set_selected_range) {
-      // Minimal reveal puts the caret's line at the edge it entered from.
-      const last = line + Math.max(1, Math.floor(this.visibleLines)) - 1;
-      this.placeCaret(this.top > before ? last : line);
-    }
+    const line = Math.round(Math.max(0, Math.min(this.geometry.maxTop, top)));
+    // Minimal reveal puts the caret's line at the edge it entered from.
+    const last = line + Math.max(1, Math.floor(this.visibleLines)) - 1;
+    this.overlay.placeCaret(line > this.top ? last : line);
     cx.notify();
-  }
-
-  placeCaret(line) {
-    const offset = minimapLineOffset(this.model, line);
-    this.code.set_selected_range({ start: offset, end: offset });
-    this.caretOffset = offset;
-    this.caretLine = minimapLineAt(this.model, offset);
   }
 
   localY(event) {
@@ -254,11 +150,12 @@ export class Minimap {
 
   handlePress(event, cx) {
     cx.stop_propagation();
-    this.refreshModel();
+    this.overlay.sync();
+    if (!this.model) return;
     const y = this.localY(event);
     const g = this.geometry;
     if (this.wraps()) {
-      this.placeCaret((y + g.offset) / MINIMAP_LINE_HEIGHT);
+      this.overlay.placeCaret((y + g.offset) / MINIMAP_LINE_HEIGHT);
       this.view.code.focus();
       cx.notify();
       return;
@@ -284,14 +181,16 @@ export class Minimap {
   endDrag(cx) {
     if (!this.drag) return;
     this.drag = null;
-    if (!this.inFindView) this.code?.focus?.();
+    if (!this.view.find?.open) this.view.code?.focus?.();
     cx.notify();
   }
 
   setSize(size, cx) {
-    // Sizes arrive in logical pixels, the unit everything here is drawn in.
-    if (this.size?.width === size.width && this.size?.height === size.height) return;
-    this.size = size;
+    // Sizes arrive in window pixels.
+    const zoom = Number(settings()?.zoom) || 1;
+    const next = { width: size.width / zoom, height: size.height / zoom };
+    if (this.size?.width === next.width && this.size?.height === next.height) return;
+    this.size = next;
     cx.notify();
   }
 
@@ -301,9 +200,8 @@ export class Minimap {
    *
    * @param {import("gpui-kit").Element} content
    */
-  wrap(content, t) {
-    const { view } = this;
-    if (this.shown) this.refreshModel();
+  wrap(content, t, font) {
+    this.overlay.sync();
     return h_flex()
       .relative()
       .flex_1()
@@ -317,27 +215,8 @@ export class Minimap {
           .inset_0()
           .on_size_change((size, cx) => this.setSize(size, cx))
       )
-      .child(
-        v_flex()
-          .relative()
-          .flex_1()
-          .h_full()
-          .min_w(0)
-          .min_h(0)
-          .child(content)
-          .when(this.shown && !this.inFindView, (el) =>
-            // Painted above the editor, so it sees events first and lets them through.
-            el.child(
-              div()
-                .id("file-minimap-observer")
-                .absolute()
-                .inset_0()
-                .on_scroll_wheel((event, cx) => this.handleWheel(event, cx))
-                .on_mouse_up("left", (event, cx) => this.syncFromClick(event, cx))
-            )
-          )
-      )
-      .when(this.shown && view.code, (el) => el.child(this.render(t)));
+      .child(this.overlay.wrap(content, t, font))
+      .when(this.shown && Boolean(this.model), (el) => el.child(this.render(t)));
   }
 
   render(t) {
@@ -393,8 +272,8 @@ export class Minimap {
       .children(chunks)
       .children([...matchLines].map((line) => row(line, t.ansi3 || t.accent, 0.55)))
       .when(currentMatch >= from && currentMatch <= to, (el) => el.child(row(currentMatch, t.accent, 0.9)))
-      .when(!this.inFindView && this.caretLine >= from && this.caretLine <= to, (el) =>
-        el.child(row(this.caretLine, t.accent, 0.5))
+      .when(this.overlay.caretLine >= from && this.overlay.caretLine <= to, (el) =>
+        el.child(row(this.overlay.caretLine, t.accent, 0.5))
       )
       .when(!this.wraps() && g.maxTop > 0, (el) =>
         el.child(

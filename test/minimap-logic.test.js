@@ -11,7 +11,6 @@ import {
   minimapRuns,
   minimapTopForSlider,
   missingMinimapChunk,
-  revealLine,
 } from "../mods/file-editor/minimap-logic.js";
 
 test("minimapRuns splits on blanks, expands tabs and cuts at the width", () => {
@@ -41,12 +40,6 @@ test("minimapTopForSlider inverts the geometry, long and short files alike", () 
   }
   const fits = minimapGeometry({ lineCount: 10, top: 0, visible: 40, height: 600 });
   assert.equal(minimapTopForSlider(fits, 50), 0);
-});
-
-test("revealLine scrolls only as far as needed", () => {
-  assert.equal(revealLine(10, 15, 20.5), 10);
-  assert.equal(revealLine(10, 5, 20.5), 5);
-  assert.equal(revealLine(10, 30, 20.5), 11);
 });
 
 test("line and offset lookups agree", () => {

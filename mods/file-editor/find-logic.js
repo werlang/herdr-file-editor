@@ -17,9 +17,6 @@ export const SEARCH_MATCH_CAP = 2000;
 /** Maximum files a Files pane search groups before it reports a limited result. */
 export const SEARCH_FILE_CAP = 200;
 
-/** Default height of one line in the read-only find view, in pixels. */
-export const FIND_LINE_HEIGHT = 20.7;
-
 /** Height of one SEARCH result row, in pixels. */
 export const SEARCH_ROW_HEIGHT = 24;
 
@@ -956,92 +953,6 @@ export function describeFindCounter(current, total, state = {}) {
 }
 
 /**
- * Splits one line into plain and highlighted runs for the find view.
- *
- * @param {string} lineText
- * @param {Array<{ id: number, line: number, column: number, length: number }>} matches
- * @param {number} line
- * @param {number} currentId
- * @returns {Array<{ text: string, highlight: boolean, current: boolean }>}
- */
-export function lineMatchSegments(lineText, matches, line, currentId) {
-  const text = typeof lineText === "string" ? lineText : "";
-  const result = [];
-  let cursor = 0;
-
-  for (const match of Array.isArray(matches) ? matches : []) {
-    if (!match || match.line !== line) continue;
-    const start = Math.max(0, Math.min(text.length, match.column));
-    const end = Math.max(start, Math.min(text.length, start + Math.max(0, match.length)));
-    if (end <= start) continue;
-    if (start > cursor) {
-      result.push({ text: text.slice(cursor, start), highlight: false, current: false });
-    }
-    result.push({ text: text.slice(start, end), highlight: true, current: match.id === currentId });
-    cursor = Math.max(cursor, end);
-  }
-
-  if (cursor < text.length) {
-    result.push({ text: text.slice(cursor), highlight: false, current: false });
-  }
-  if (result.length === 0) {
-    result.push({ text, highlight: false, current: false });
-  }
-  return result;
-}
-
-/**
- * Cuts syntax token runs to the visible window and merges them with the match
- * runs, so a match keeps its highlight and the rest of the line keeps its
- * syntax color. The result covers `visibleText` exactly.
- *
- * @param {string} visibleText
- * @param {number} offset Character offset already trimmed from the left.
- * @param {Array<{ text: string, token: string | null }>} tokenLine
- * @param {Array<{ text: string, highlight: boolean, current: boolean }>} matchSegments
- * @returns {Array<{ text: string, token: string | null, highlight: boolean, current: boolean }>}
- */
-export function mergeSyntaxSegments(visibleText, offset, tokenLine, matchSegments) {
-  const text = typeof visibleText === "string" ? visibleText : "";
-  const types = new Array(text.length).fill(null);
-  let position = 0;
-  for (const token of Array.isArray(tokenLine) ? tokenLine : []) {
-    const start = position;
-    const end = position + token.text.length;
-    position = end;
-    if (end <= offset) continue;
-    const from = Math.max(0, start - offset);
-    const to = Math.min(text.length, end - offset);
-    for (let k = from; k < to; k += 1) types[k] = token.token;
-  }
-
-  const result = [];
-  let cursor = 0;
-  for (const segment of Array.isArray(matchSegments) ? matchSegments : []) {
-    const start = cursor;
-    const end = cursor + segment.text.length;
-    let k = start;
-    while (k < end) {
-      const token = types[k] ?? null;
-      let j = k + 1;
-      while (j < end && (types[j] ?? null) === token) j += 1;
-      result.push({
-        text: text.slice(k, j),
-        token,
-        highlight: segment.highlight,
-        current: segment.current,
-      });
-      k = j;
-    }
-    cursor = end;
-  }
-  if (result.length === 0) {
-    result.push({ text: "", token: null, highlight: false, current: false });
-  }
-  return result;
-}
-
-/**
  * Trims a long result line around a match and reports where the highlight sits
  * inside the returned text.
  *
@@ -1358,27 +1269,6 @@ export function classifySearchResult(code, rowCount, stderr, regexMode = false) 
   const message = formatSearchError(stderr, regexMode) || "Search failed";
   if (rowCount > 0) return { error: null, warning: message };
   return { error: message, warning: null };
-}
-
-/**
- * Character offset that brings a match column into view in the read-only find
- * view. The line-number gutter stays fixed; the visible text is sliced from
- * this column, which is cheaper and more reliable than shifting a laid-out row.
- *
- * @param {number} column Zero-based match column.
- * @param {number} viewportWidth
- * @param {number} [charWidth=7.4] Approximate monospace character width in px.
- * @param {number} [gutter=48]
- * @param {number} [rightPad=24]
- * @returns {number} Number of characters to trim from the line start.
- */
-export function findHorizontalOffset(column, viewportWidth, charWidth = 7.4, gutter = 48, rightPad = 24) {
-  const width = Math.max(1, Number(viewportWidth) || 800);
-  const available = Math.max(1, width - gutter - rightPad);
-  const visibleChars = Math.max(1, Math.floor(available / Math.max(0.1, Number(charWidth) || 7.4)));
-  const col = Math.max(0, Math.floor(Number(column) || 0));
-  if (col < visibleChars) return 0;
-  return Math.max(0, col - Math.floor(visibleChars * 0.25));
 }
 
 /** How long a pending-find record is allowed to live, in milliseconds. */

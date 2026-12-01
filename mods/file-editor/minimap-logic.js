@@ -127,13 +127,6 @@ export function minimapTopForSlider(geometry, sliderTop) {
   return Math.max(0, Math.min(1, sliderTop / geometry.travel)) * geometry.maxTop;
 }
 
-/** The smallest scroll that keeps `line` on screen. */
-export function revealLine(top, line, visible) {
-  if (line < top) return line;
-  const full = Math.max(1, Math.floor(visible));
-  return line > top + full - 1 ? line - full + 1 : top;
-}
-
 /** UTF-16 offset of a line's start in the model's text. */
 export function minimapLineOffset(model, line) {
   return model.starts[Math.max(0, Math.min(model.lines.length - 1, Math.floor(line)))];

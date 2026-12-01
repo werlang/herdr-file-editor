@@ -12,8 +12,6 @@ import {
   findMatchIndexAtOffset,
   findSeedFromSelection,
   describeFindCounter,
-  lineMatchSegments,
-  mergeSyntaxSegments,
   trimMatchContext,
   parseGlobList,
   globToRegExp,
@@ -28,7 +26,6 @@ import {
   buildGrepArgs,
   formatSearchError,
   classifySearchResult,
-  findHorizontalOffset,
   shouldConsumePendingFind,
   findPropSignature,
   PENDING_FIND_TTL_MS,
@@ -233,81 +230,6 @@ test("describeFindCounter - empty, no results, position and invalid regex", () =
   assert.equal(describeFindCounter(-1, 3, {}), "1 of 3");
   assert.equal(describeFindCounter(0, 3, { limited: true }), "1 of 3+");
   assert.equal(describeFindCounter(0, 0, { valid: false }), "Invalid regex");
-});
-
-test("lineMatchSegments - plain and highlighted runs with a current match", () => {
-  const line = "one fish two fish";
-  const matches = [
-    { id: 0, line: 1, column: 4, length: 4 },
-    { id: 1, line: 1, column: 13, length: 4 },
-    { id: 2, line: 2, column: 0, length: 1 },
-  ];
-  assert.deepEqual(lineMatchSegments(line, matches, 1, 1), [
-    { text: "one ", highlight: false, current: false },
-    { text: "fish", highlight: true, current: false },
-    { text: " two ", highlight: false, current: false },
-    { text: "fish", highlight: true, current: true },
-  ]);
-  assert.deepEqual(lineMatchSegments("plain", matches, 0, 0), [{ text: "plain", highlight: false, current: false }]);
-  assert.deepEqual(lineMatchSegments("", matches, 0, 0), [{ text: "", highlight: false, current: false }]);
-});
-
-test("lineMatchSegments - clamps matches that run past the line", () => {
-  const segments = lineMatchSegments("abc", [{ id: 0, line: 0, column: 2, length: 99 }], 0, 0);
-  assert.deepEqual(segments, [
-    { text: "ab", highlight: false, current: false },
-    { text: "c", highlight: true, current: true },
-  ]);
-});
-
-test("mergeSyntaxSegments - keeps token colors and match highlights together", () => {
-  const line = "const x = 42;";
-  const matches = lineMatchSegments(line, [{ id: 0, line: 0, column: 6, length: 1 }], 0, 0);
-  const tokens = [
-    { text: "const", token: "keyword" },
-    { text: " ", token: null },
-    { text: "x", token: null },
-    { text: " = ", token: null },
-    { text: "42", token: "number" },
-    { text: ";", token: null },
-  ];
-  const segments = mergeSyntaxSegments(line, 0, tokens, matches);
-  assert.equal(segments.map((segment) => segment.text).join(""), line);
-  assert.deepEqual(
-    segments.map((segment) => [segment.text, segment.token, segment.highlight, segment.current]),
-    [
-      ["const", "keyword", false, false],
-      [" ", null, false, false],
-      ["x", null, true, true],
-      [" = ", null, false, false],
-      ["42", "number", false, false],
-      [";", null, false, false],
-    ]
-  );
-});
-
-test("mergeSyntaxSegments - clips tokens and matches to the scrolled window", () => {
-  const tokens = [
-    { text: "const", token: "keyword" },
-    { text: " value = ", token: null },
-    { text: "42", token: "number" },
-    { text: ";", token: null },
-  ];
-  const visible = " = 42;";
-  const matches = lineMatchSegments(visible, [{ id: 0, line: 0, column: 3, length: 2 }], 0, 0);
-  const segments = mergeSyntaxSegments(visible, 11, tokens, matches);
-  assert.equal(segments.map((segment) => segment.text).join(""), visible);
-  assert.deepEqual(
-    segments.map((segment) => [segment.text, segment.token, segment.highlight]),
-    [
-      [" = ", null, false],
-      ["42", "number", true],
-      [";", null, false],
-    ]
-  );
-  assert.deepEqual(mergeSyntaxSegments("", 0, [], []), [
-    { text: "", token: null, highlight: false, current: false },
-  ]);
 });
 
 test("trimMatchContext - leaves short lines intact", () => {
@@ -750,15 +672,6 @@ test("classifySearchResult - exit 2 keeps parsed matches as a warning (R4)", () 
   const failed = classifySearchResult(2, 0, "regex parse error: look-around is not supported", true);
   assert.equal(failed.warning, null);
   assert.match(failed.error, /^Regex not supported by search: /);
-});
-
-test("findHorizontalOffset - keeps the current match on screen (R10)", () => {
-  assert.equal(findHorizontalOffset(0, 800), 0);
-  assert.equal(findHorizontalOffset(10, 800), 0);
-  const far = findHorizontalOffset(300, 800);
-  assert.ok(far > 0);
-  assert.ok(far < 300);
-  assert.ok(300 - far < 100);
 });
 
 test("shouldConsumePendingFind - single use, right file and short TTL (R2)", () => {

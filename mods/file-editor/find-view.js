@@ -1,9 +1,8 @@
 /**
  * GPUI rendering for the File Editor's two Find surfaces:
  *
- * - `renderFindBar` / `renderFindCodeView`: the VS Code-style in-editor find
- *   widget and the read-only, highlighted, virtualised text view shown while
- *   it is open.
+ * - `renderFindBar`: the VS Code-style in-editor find widget. Its matches are
+ *   drawn by `EditorOverlay`.
  * - `renderSearchSection`: the collapsible SEARCH sidebar section with its
  *   filters, summary and virtualised grouped results.
  *
@@ -13,45 +12,24 @@
  */
 
 import { div, image, svg } from "gpui-kit";
-import { h_flex, Input, Scrollbar, v_flex, v_virtual_list } from "gpui-base";
+import { h_flex, Input, v_flex } from "gpui-base";
 import {
-  FIND_LINE_HEIGHT,
   SEARCH_ROW_HEIGHT,
   describeFindCounter,
   formatSearchSummary,
-  lineMatchSegments,
-  mergeSyntaxSegments,
   searchWindow,
   trimMatchContext,
 } from "./find-logic.js";
 import {
   fileIconPath,
   isLightColor,
-  buildSyntaxTheme,
   resolveAbsolutePath,
-  syntaxColor,
 } from "./file-logic.js";
 
 /** Height of a Files pane section header, in pixels. */
 const SECTION_HEADER_HEIGHT = 30;
 
-/** Width of the line-number gutter in the read-only find view, in pixels. */
-const FIND_GUTTER_BASE = 21;
-const FIND_GUTTER_DIGIT = 8;
-const FIND_GUTTER_MIN = 29;
-const FIND_GUTTER_MAX = 85;
 
-/**
- * Matches the native editor's gutter: wider for files with more digits and
- * never below the room a small file needs.
- *
- * @param {number} lineCount
- * @returns {number}
- */
-function findGutterWidth(lineCount) {
-  const digits = String(Math.max(1, Math.floor(Number(lineCount) || 1))).length;
-  return Math.min(FIND_GUTTER_MAX, Math.max(FIND_GUTTER_MIN, Math.round(FIND_GUTTER_BASE + digits * FIND_GUTTER_DIGIT)));
-}
 
 /**
  * Renders one of the Files pane's collapsible section headers.
@@ -365,148 +343,6 @@ export function renderFindBar(view, t) {
           )
       )
     );
-}
-
-/**
- * Renders one virtualised line of the read-only find view. Callers must not
- * register handlers here: the virtual list renderer runs during layout.
- *
- * @param {number} index
- * @param {string} lineText
- * @param {Array<{ text: string, token: string | null }>} tokenLine
- * @param {Array<Record<string, any>>} matches
- * @param {number} current
- * @param {boolean} isCurrentLine
- * @param {Record<string, string>} t
- * @param {string} codeFont
- * @param {number} scrollColumn Character offset that keeps the current match visible.
- * @param {Record<string, string>} syntax Token colors from `buildSyntaxTheme`.
- * @param {number} gutterWidth Width of the line-number column, matched to the editor.
- * @returns {import("gpui-kit").Element}
- */
-function renderFindLine(index, lineText, tokenLine, matches, current, isCurrentLine, t, codeFont, scrollColumn, syntax, gutterWidth) {
-  const offset = Math.max(0, Math.min(lineText.length, scrollColumn || 0));
-  const visibleText = offset > 0 ? lineText.slice(offset) : lineText;
-  const lineMatches = (Array.isArray(matches) ? matches : [])
-    .filter((match) => match.line === index && match.column + match.length > offset)
-    .map((match) => ({ ...match, column: match.column - offset }));
-  const matchSegments = lineMatchSegments(visibleText, lineMatches, index, current);
-  const segments = mergeSyntaxSegments(visibleText, offset, tokenLine, matchSegments);
-  return h_flex()
-    .h(FIND_LINE_HEIGHT)
-    .w_full()
-    .flex_none()
-    .items_center()
-    .child(
-      div()
-        .w(gutterWidth)
-        .flex_none()
-        .pr(19)
-        .text_right()
-        .font_family(codeFont)
-        .text_size(12)
-        .text_color(isCurrentLine ? t.foreground : t.dim)
-        .when(isCurrentLine, (el) => el.font_medium())
-        .child(String(index + 1))
-    )
-    .child(
-      h_flex()
-        .flex_1()
-        .min_w(0)
-        .overflow_hidden()
-        .items_center()
-        .whitespace_nowrap()
-        .font_family(codeFont)
-        .text_size(13)
-        .text_color(t.foreground)
-        .when(offset > 0, (el) => el.child(div().flex_none().text_color(t.dim).child("…")))
-        .children(
-          segments.map((segment) =>
-            div()
-              .flex_none()
-              .whitespace_nowrap()
-              .when(segment.text === "", (el) => el.child(" "))
-              .when(segment.text !== "", (el) => el.child(segment.text))
-              .when(segment.highlight && !segment.current, (el) =>
-                el.rounded(2).bg(t.ansi3 || t.selected).text_color(t.background)
-              )
-              .when(segment.highlight && segment.current, (el) => el.rounded(2).bg(t.accent).text_color(t.background))
-              .when(!segment.highlight, (el) =>
-                el.text_color(syntaxColor(syntax, segment.token) ?? t.foreground)
-              )
-              // Weight and slant the native Editor gives Markdown.
-              .when(segment.token === "heading" || segment.token === "strong", (el) => el.font_bold())
-              .when(segment.token === "emphasis", (el) => el.italic())
-          )
-        )
-    );
-}
-
-/**
- * The read-only, highlighted text view that replaces the native Editor while
- * the find widget is open. The native `EditorState` has no selection/cursor API,
- * so matches are drawn here and the list scroll handle brings the current one
- * on screen. Only visible lines are rendered.
- *
- * @param {Record<string, any>} view
- * @param {Record<string, string>} t
- * @param {string} codeFont
- * @returns {import("gpui-kit").Element}
- */
-export function renderFindCodeView(view, t, codeFont) {
-  const text = view.findSourceText();
-  const lines = text.split("\n");
-  const lineCount = Math.max(1, lines.length - (text.endsWith("\n") ? 1 : 0));
-  const matches = view.find?.matches ?? [];
-  const current = view.find?.current ?? -1;
-  const currentLine = matches[current]?.line ?? -1;
-  const scrollColumn = view.find?.scrollColumn ?? 0;
-  const syntax = buildSyntaxTheme(t);
-  const gutterWidth = findGutterWidth(lineCount);
-
-  return v_flex()
-    .id("file-find-code")
-    .relative()
-    .flex_1()
-    .min_h(0)
-    .pt(7)
-    .bg(t.background)
-    .cursor_text()
-    .on_mouse_down("left", (event, cx) => view.enterFindEditMode(event, cx, lineCount))
-    .child(
-      v_virtual_list(
-        "file-find-lines",
-        lineCount,
-        FIND_LINE_HEIGHT,
-        (index) => `find-line-${index}`,
-        (range) => {
-          view.findVisibleStart = range.start;
-          view.findVisibleEnd = range.end;
-          const out = [];
-          for (let index = range.start; index < range.end; index += 1) {
-            out.push(
-              renderFindLine(
-                index,
-                lines[index] ?? "",
-                view.syntax?.tokensFor(index, lines[index] ?? "") ?? [],
-                matches,
-                current,
-                index === currentLine,
-                t,
-                codeFont,
-                scrollColumn,
-                syntax,
-                gutterWidth
-              )
-            );
-          }
-          return out;
-        }
-      )
-        .track_scroll(view.findScrollHandle)
-        .size_full()
-    )
-    .child(Scrollbar.vertical("file-find-lines").absolute().inset_0());
 }
 
 /**

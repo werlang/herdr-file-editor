@@ -14,7 +14,7 @@
  */
 
 import { View, div, svg, image } from "gpui-kit";
-import { v_flex, h_flex, Editor, EditorState, Input, InputState, Scrollbar, VirtualListScrollHandle } from "gpui-base";
+import { v_flex, h_flex, Editor, EditorState, Input, InputState, Scrollbar } from "gpui-base";
 import { readFile as readBinaryFile } from "fs/promises";
 import {
   spaces,
@@ -98,7 +98,6 @@ import {
   resolveFilesMenuPosition,
 } from "./file-logic.js";
 import {
-  FIND_LINE_HEIGHT,
   FIND_MATCH_CAP,
   REPLACE_MAX_BYTES,
   SEARCH_FILE_CAP,
@@ -114,7 +113,6 @@ import {
   expandGrepRows,
   expandSearchReplacement,
   filterSearchRowsByGlobs,
-  findHorizontalOffset,
   findMatchIndexAtLine,
   findMatchIndexAtOffset,
   findSeedFromSelection,
@@ -142,11 +140,11 @@ import {
 } from "./find-logic.js";
 import {
   renderFindBar,
-  renderFindCodeView,
   renderSearchSection,
   renderSidebarSectionHeader,
 } from "./find-view.js";
 import { Minimap } from "./minimap.js";
+import { EditorOverlay } from "./editor-overlay.js";
 import { TabSyntax } from "./syntax.js";
 import { renderMarkdownDocument } from "./markdown-view.js";
 import { editorPosition, planLineEdit } from "./editor-shortcuts.js";
@@ -567,10 +565,6 @@ export default class FileEditor extends View {
     this.replaceInput = null;
     this.gotoLineInput?.release();
     this.gotoLineInput = null;
-    try {
-      this.findScrollHandle?.release();
-    } catch {}
-    this.findScrollHandle = null;
     this.findUndo = [];
     for (const input of [this.searchInput, this.searchReplaceInput, this.includeInput, this.excludeInput]) {
       try {
@@ -648,6 +642,8 @@ export default class FileEditor extends View {
     const requestedMode = typeof p.viewMode === "string" ? p.viewMode : (cached?.viewMode ?? null);
     this.viewMode = defaultViewMode(this.file, requestedMode);
 
+    this.overlay = new EditorOverlay(this);
+    this.overlay.start(cx);
     this.minimap = new Minimap(this);
     this.minimap.start(cx);
     this.syntax = new TabSyntax();
@@ -695,8 +691,8 @@ export default class FileEditor extends View {
     this.saving = false;
     this.lastSavedText = null;
 
-    // The Find widget owns the query and renders a read-only virtual list with
-    // all matches highlighted until the user returns to native editing.
+    // The Find widget owns the query and the overlay draws its matches
+    // over the native editor.
     const persistedFind = normalizeFindPrefs(shared("file-editor.find"));
     const persistedReplace = normalizeReplacePrefs(shared("file-editor.find"));
     const propFind = normalizeFindProp(p.find);
@@ -724,12 +720,8 @@ export default class FileEditor extends View {
       matches: [],
       current: -1,
       limited: false,
-      scrollColumn: 0,
     };
     this.pendingFindLine = activePropFind?.line ?? null;
-    this.findVisibleStart = 0;
-    this.findVisibleEnd = 0;
-    this.findScrollHandle = VirtualListScrollHandle.new();
     this.findInput = InputState.new({ placeholder: "Find", value: this.find.query });
     this.findInput.on("change", (_event, eventCx) => this.handleFindInputChange(eventCx));
     this.findInput.on("submit", (event, eventCx) => this.stepFind(event?.shift ? -1 : 1, eventCx));
@@ -737,11 +729,6 @@ export default class FileEditor extends View {
       this.findFocusTarget = "find";
       this.findInputFocused = true;
       this.selectFindInputOnFocus(eventCx);
-      if (this.find?.open && this.find.editing) {
-        this.find.editing = false;
-        this.scrollToCurrentFindMatch(eventCx);
-        eventCx.notify();
-      }
     });
     this.findInput.on("blur", () => {
       this.findInputFocused = false;
@@ -753,24 +740,19 @@ export default class FileEditor extends View {
       if (event?.secondary) this.replaceAllInEditor(eventCx);
       else this.replaceCurrentMatch(eventCx);
     });
-    this.replaceInput.on("focus", (_event, eventCx) => {
+    this.replaceInput.on("focus", () => {
       this.findFocusTarget = "replace";
-      if (this.find?.open && this.find.editing) {
-        this.find.editing = false;
-        this.scrollToCurrentFindMatch(eventCx);
-        eventCx.notify();
-      }
     });
     this.findFocusTarget = "find";
     this.findUndo = [];
     this.lastReplaceActionAt = 0;
     this.lastPendingFindTimestamp = null;
     if (this.find.open) {
-      // A find prop wins over the preview default: the highlighted match view is
-      // the surface that brings a line into view with all matches marked.
+      // A find prop wins over the preview default: matches are marked
+      // over the code editor.
       this.viewMode = "code";
       cx.timer.after(120, () => {
-        if (!this.closed && this.find.open && !this.find.editing) {
+        if (!this.closed && this.find.open) {
           this.findInput?.focus();
         }
       });
@@ -1209,6 +1191,7 @@ export default class FileEditor extends View {
             } else if (this.code && !hadUnsavedEdits) {
               // External disk change while not dirty: update buffer in place without recreating EditorState.
               this.code.set_value(this.preparedText);
+              this.overlay.textReplaced();
             } else if (!this.code) {
               this.rebuildEditor();
             }
@@ -2317,10 +2300,9 @@ export default class FileEditor extends View {
                         ? this.renderSvgView(t)
                         : this.renderSpreadsheetView(t)
                     : this.minimap.wrap(
-                        this.find?.open && !this.find.editing
-                          ? renderFindCodeView(this, t, codeFont)
-                          : this.renderCodeView(t),
-                        t
+                        this.renderCodeView(t),
+                        t,
+                        codeFont
                       )
           )
           .when(this.find?.open && !this.isImage, (el) => el.child(renderFindBar(this, t)))
@@ -3198,9 +3180,10 @@ export default class FileEditor extends View {
     cx.stop_propagation();
     const edit = planLineEdit(this.code.value(), this.code.selected_range(), operation, direction);
     if (!edit) return;
-    this.code.set_selected_range(edit.range);
+    this.overlay.select(edit.range);
     this.code.replace(edit.text);
-    this.code.set_selected_range(edit.selection);
+    this.preparedText = this.code.value();
+    this.overlay.select(edit.selection);
   }
 
   /** Opens the line input above the file, switching text previews to Code view. */
@@ -3237,7 +3220,7 @@ export default class FileEditor extends View {
       cx.notify();
       return;
     }
-    this.code.set_selected_range({ start: offset, end: offset });
+    this.overlay.select({ start: offset, end: offset });
     this.closeGotoLine(cx);
   }
 
@@ -3428,10 +3411,12 @@ export default class FileEditor extends View {
     this.gotoLineOpen = false;
     // The native editor's selection counts only while that editor is on screen.
     const selection =
-      options.seedSelection === true && this.code && this.showsCodeView() && (!this.find.open || this.find.editing)
+      options.seedSelection === true && this.code && this.showsCodeView()
         ? this.code.selected_range?.()
         : null;
-    const seed = selection
+    // While typing a query, the selection is the match the query found.
+    const ownMatch = this.find.open && this.findInputFocused;
+    const seed = selection && !ownMatch
       ? findSeedFromSelection(this.code.value(), selection, { regex: this.find.regex })
       : null;
     const hasPreview = isMarkdownFile(this.file) || this.isSvg;
@@ -3459,10 +3444,13 @@ export default class FileEditor extends View {
     if (typeof options.replaceOpen === "boolean") this.find.replaceOpen = options.replaceOpen;
     if (typeof options.preserveCase === "boolean") this.find.preserveCase = options.preserveCase;
     if (Number.isFinite(options.line)) this.pendingFindLine = options.line;
+    const reopening = this.find.open;
     this.find.open = true;
-    this.find.editing = false;
-    this.find.scrollColumn = 0;
-    this.refreshFindMatches(cx, false);
+    // Opening find leaves the screen alone; only a search result asks to move.
+    const move = Number.isFinite(options.line) || typeof options.query === "string";
+    if (!move && seed === null && !reopening) this.pendingFindOffset = this.code?.selected_range?.().start ?? 0;
+    if (!reopening) this.findAnchor = this.code?.selected_range?.().start ?? 0;
+    this.refreshFindMatches(cx, false, { select: move });
     this.persistFindPrefs();
     if (options.focusReplace === true && this.find.replaceOpen) this.focusReplaceInput(cx);
     else this.focusFindInput(cx, { select: true });
@@ -3507,136 +3495,27 @@ export default class FileEditor extends View {
    */
   closeFind(cx, options = {}) {
     if (!this.find?.open) return;
-    const wasEditing = this.find.editing === true;
-    const activeMatch = this.find.matches?.[this.find.current] ?? null;
     this.find.open = false;
-    this.find.editing = false;
     this.pendingFindLine = null;
     this.findUndo = [];
-    if (options.focus !== false) {
-      if (!wasEditing) {
-        const activeRange = activeMatch
-          ? { start: activeMatch.index, end: activeMatch.index + activeMatch.length }
-          : null;
-        this.syncEditorViewportAndSelect(cx, activeRange, () => !this.closed && !this.find?.open);
-      } else {
-        const refocus = (timerCx) => {
-          if (!this.closed && !this.find?.open) this.focusEditor(timerCx);
-        };
-        cx.timer.after(20, refocus);
-        cx.timer.after(100, refocus);
-      }
+    if (options.focus !== false && this.code) {
+      // Focus alone: the match is already selected and nothing may scroll.
+      const refocus = () => {
+        if (!this.closed && !this.find?.open) this.code?.focus?.();
+      };
+      refocus();
+      cx.timer.after(20, refocus);
     }
     cx.notify();
   }
 
-  /**
-   * Returns the UTF-16 offset of the given 0-based line in `text`, optionally
-   * advancing past leading spaces/tabs on that line.
-   *
-   * @param {string} text
-   * @param {number} lineIndex
-   * @param {boolean} [skipIndent=false]
-   * @returns {number}
-   */
-  lineOffsetInText(text, lineIndex, skipIndent = false) {
-    let offset = 0;
-    for (let i = 0; i < lineIndex && offset < text.length; i += 1) {
-      const nl = text.indexOf("\n", offset);
-      if (nl < 0) {
-        offset = text.length;
-        break;
-      }
-      offset = nl + 1;
-    }
-    if (skipIndent) {
-      while (offset < text.length && (text[offset] === " " || text[offset] === "\t")) {
-        offset += 1;
-      }
-    }
-    return offset;
-  }
-
-  /** Keeps the colors of the find view and the minimap current while either shows. */
+  /** Keeps the minimap's colors current while it shows. */
   updateSyntax(cx) {
     const range = () => {
       if (this.closed || !this.showsCodeView() || this.preparedText === null || this.isBinary) return null;
-      const spans = [];
-      if (this.minimap.shown) spans.push(this.minimap.lineRange);
-      if (this.find?.open && !this.find.editing) spans.push([this.findVisibleStart, this.findVisibleEnd]);
-      // The minimap's lines include the editor's, so one span usually covers both.
-      return spans.length ? [Math.min(...spans.map((s) => s[0])), Math.max(...spans.map((s) => s[1]))] : null;
+      return this.minimap.shown ? this.minimap.lineRange : null;
     };
     if (range()) this.syntax.update(this.preparedText, detectLanguage(this.file).language, range, cx);
-  }
-
-  /**
-   * Aligns the native `Editor`'s scroll viewport to `[findVisibleStart, findVisibleEnd]`
-   * before placing `targetRange`, so switching out of `renderFindCodeView` keeps the
-   * exact same lines on screen regardless of where the editor was scrolled previously.
-   *
-   * @param {import("gpui-kit").ViewContext} cx
-   * @param {{ start: number, end: number } | null} targetRange
-   * @param {() => boolean} guardFn
-   */
-  syncEditorViewportAndSelect(cx, targetRange, guardFn) {
-    const visibleStart = Math.max(0, Number.isFinite(this.findVisibleStart) ? this.findVisibleStart : 0);
-    const visibleEnd = Math.max(
-      visibleStart,
-      (Number.isFinite(this.findVisibleEnd) ? this.findVisibleEnd : visibleStart + 1) - 2
-    );
-    cx.timer.after(16, () => {
-      if (!guardFn() || !this.code) return;
-      this.code.focus();
-      const topOff = this.lineOffsetInText(this.code.value(), visibleStart);
-      this.code.set_selected_range({ start: topOff, end: topOff });
-    });
-    cx.timer.after(48, () => {
-      if (!guardFn() || !this.code) return;
-      const botOff = this.lineOffsetInText(this.code.value(), visibleEnd);
-      this.code.set_selected_range({ start: botOff, end: botOff });
-    });
-    cx.timer.after(84, () => {
-      if (!guardFn() || !this.code) return;
-      this.code.focus();
-      if (targetRange && targetRange.end <= this.code.value().length) {
-        this.code.set_selected_range(targetRange);
-      }
-    });
-  }
-
-  /**
-   * Switches from the highlighted find view into the native editable `Editor`
-   * when the user clicks inside the code area, landing on the clicked line (or
-   * the active match if that line was clicked).
-   *
-   * @param {Record<string, any>} event
-   * @param {import("gpui-kit").ViewContext} cx
-   * @param {number} lineCount
-   */
-  enterFindEditMode(event, cx, lineCount) {
-    if (this.closed || !this.find?.open || this.find.editing) return;
-    const zoom = Number(settings()?.zoom) || 1;
-    const localX = (Number(event?.local_position?.x) || 0) / zoom;
-    if (this.tabViewport?.width && localX >= this.tabViewport.width - this.minimap.inset - 14) return;
-
-    const localY = (Number(event?.local_position?.y) || 0) / zoom - 7;
-    const baseLine = Number.isFinite(this.findVisibleStart) ? this.findVisibleStart : 0;
-    const maxLine = Math.max(0, (Number(lineCount) || 1) - 1);
-    const clickedLine = Math.max(0, Math.min(maxLine, baseLine + Math.floor(Math.max(0, localY) / FIND_LINE_HEIGHT)));
-
-    let range = null;
-    const activeMatch = this.find.matches?.[this.find.current];
-    if (activeMatch && activeMatch.line === clickedLine) {
-      range = { start: activeMatch.index, end: activeMatch.index + activeMatch.length };
-    } else if (this.code) {
-      const offset = this.lineOffsetInText(this.code.value(), clickedLine, true);
-      range = { start: offset, end: offset };
-    }
-
-    this.find.editing = true;
-    this.syncEditorViewportAndSelect(cx, range, () => !this.closed && (!this.find?.open || this.find.editing));
-    cx.notify();
   }
 
   /**
@@ -3650,10 +3529,11 @@ export default class FileEditor extends View {
     const query = this.findInput ? this.findInput.value() : "";
     // `set_value` from openFind is not an edit; keep the match it selected.
     if (query === this.find.query) return;
-    this.find.editing = false;
     this.find.query = query;
     this.pendingFindLine = null;
     this.find.current = -1;
+    // Each keystroke searches again from where find was opened.
+    this.pendingFindOffset = this.findAnchor ?? 0;
     this.refreshFindMatches(cx, false);
     this.persistFindPrefs();
     cx.notify();
@@ -3703,27 +3583,13 @@ export default class FileEditor extends View {
   }
 
   /**
-   * Brings the current match's line into view in the highlighted find view.
+   * Selects the current match in the editor and brings it into view.
    *
    * @param {import("gpui-kit").ViewContext} cx
    */
   scrollToCurrentFindMatch(cx) {
     const match = this.find?.matches?.[this.find.current];
-    if (!match) return;
-    const line = match.line;
-    this.find.scrollColumn = findHorizontalOffset(
-      match.column,
-      this.tabViewport?.width || this.find?.viewportWidth || 800
-    );
-    const apply = () => {
-      if (this.closed || !this.find?.open || this.find.editing) return;
-      try {
-        this.findScrollHandle?.scroll_to_item(line, "center");
-      } catch {}
-    };
-    apply();
-    cx.timer.after(20, apply);
-    cx.timer.after(120, apply);
+    if (match && this.find.open && this.code) this.overlay.showMatch(match, cx);
   }
 
   /**
@@ -3751,10 +3617,10 @@ export default class FileEditor extends View {
    */
   stepFind(direction, cx) {
     if (!this.find?.open) return;
-    this.find.editing = false;
     const next = stepMatchIndex(this.find.current, this.find.matches.length, direction);
     if (next < 0) return;
     this.find.current = next;
+    this.findAnchor = this.find.matches[next].index;
     this.scrollToCurrentFindMatch(cx);
     cx.notify();
   }
@@ -3767,10 +3633,10 @@ export default class FileEditor extends View {
    */
   toggleFindOption(name, cx) {
     if (!this.find || !["caseSensitive", "wholeWord", "regex"].includes(name)) return;
-    this.find.editing = false;
     this.find[name] = !this.find[name];
     this.find.current = -1;
     this.pendingFindLine = null;
+    this.pendingFindOffset = this.findAnchor ?? 0;
     this.refreshFindMatches(cx, false);
     this.persistFindPrefs();
     this.focusFindInput(cx);
@@ -3854,6 +3720,18 @@ export default class FileEditor extends View {
     if (this.findUndo.length > 50) this.findUndo.shift();
   }
 
+  /** Writes one replacement in place, so the rest of the editor stays put. */
+  replaceMatchText(match, before, after) {
+    if (typeof this.code?.replace !== "function") {
+      this.setEditorText(after);
+      return;
+    }
+    const inserted = after.slice(match.index, after.length - (before.length - match.index - match.length));
+    this.overlay.select({ start: match.index, end: match.index + match.length });
+    this.code.replace(inserted);
+    this.recordEditorText(after);
+  }
+
   /**
    * Writes replacement text into the editor buffer without touching disk.
    * Updates dirty state, line count and the cached tab state, and promotes a
@@ -3863,7 +3741,17 @@ export default class FileEditor extends View {
    */
   setEditorText(text) {
     if (!this.code) return;
+    this.overlay.sync();
+    const top = Math.round(this.overlay.scroll.y / this.overlay.scroll.lineHeight);
     this.code.set_value(text);
+    this.preparedText = text;
+    this.overlay.textReplaced();
+    this.overlay.restoreTop(top);
+    this.recordEditorText(text);
+  }
+
+  /** Brings the tab's state up to date with text the mod wrote itself. */
+  recordEditorText(text) {
     this.preparedText = text;
     const dirty = isContentDirty(text, this.rawText);
     if (dirty && !this.dirty) this.promotePreviewTab();
@@ -3893,7 +3781,7 @@ export default class FileEditor extends View {
     });
     if (!result.replaced) return;
     this.pushFindUndo({ text: before, current });
-    this.setEditorText(result.text);
+    this.replaceMatchText(this.find.matches[current], before, result.text);
     this.find.matches = result.matches;
     this.find.valid = result.valid;
     this.find.error = result.error;
