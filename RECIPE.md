@@ -1,6 +1,6 @@
 # File Explorer & Editor
 
-A native, dual-mode file explorer panel and tabbed file editor for Herdr with syntax highlighting, Markdown, SVG, CSV, and XLSX previews, picture zoom, in-editor find/replace, workspace search/replace, and live filesystem watching powered directly by GPUI.
+A code editor inside Herdr, right next to your agents. Click a file in the tree and it opens in a tab of its own, with a minimap, find and replace, and search across the repo. Markdown, CSV, Excel, SVG and images open as previews. Tabs update live while agents edit files, and your unsaved edits are left alone.
 
 ![File Explorer & Editor](preview.png)
 
@@ -15,7 +15,7 @@ Inside any Herdr sidebar, split pane, or dedicated tab:
 
 - **Dedicated File Editor Tab (`#file-editor-tab`)**:
   - **Toolbar (`h(38)`)**: Matches Herdr diff tab craft with vector file icon, bold filename with an accent dot indicator (`●`) on unsaved edits, truncated directory path, metadata pill showing line count and language name (e.g., `142 lines · JavaScript` or `85 lines · Markdown`), dynamic `Save` button (or `Read-only` badge on protected files), find button, and copy/refresh buttons.
-  - **Find Widget**: Docked top-right, with a focused query input, `Aa` / `ab` / `.*` toggles, `N of M` counter, previous/next buttons and close. A chevron expands a second row with a replace input, `AB` preserve-case toggle, Replace and Replace All (`Cmd+Alt+F` / `Ctrl+H` opens it directly). Matches are highlighted in a read-only virtualised view that keeps the file's syntax colors and the current match is scrolled into view. `Esc` returns to the native editor; invalid regexes show `Invalid regex`; images disable find. Replacing edits only the buffer (`set_value`), marks the tab dirty and supports `Cmd+Z` / `Ctrl+Z` through a small in-memory undo stack; nothing is saved until `Cmd+S`.
+  - **Find Widget**: Docked top-right, with a focused query input, `Aa` / `ab` / `.*` toggles, `N of M` counter, previous/next buttons and close. A chevron expands a second row with a replace input, `AB` preserve-case toggle, Replace and Replace All (`Cmd+Alt+F` / `Ctrl+H` opens it directly). Matches are boxed over the native editor, which stays in place and editable; stepping selects the match and scrolls only when it is off screen. `Esc` returns to the native editor; invalid regexes show `Invalid regex`; images disable find. Replacing edits only the buffer, marks the tab dirty and supports `Cmd+Z` / `Ctrl+Z` through a small in-memory undo stack; nothing is saved until `Cmd+S`.
 
   - **Editing & Saving**: Full editing support in Code view for code, config, Markdown, and SVG files with live dirty state tracking, `Save` button, and `Cmd+S` / `Ctrl+S` saving.
   - **Markdown Mode Switcher**: For `.md`, `.markdown`, and `.mdx` files, a segmented toggle (`Preview` / `Code`) defaulting to rendered preview.
@@ -59,10 +59,10 @@ Inside any Herdr sidebar, split pane, or dedicated tab:
   - Saves file contents atomically (via `writeTextFile` locally or `writeRemoteTextFile` over SSH via `herdr-core` `exec`), triggered by the toolbar `Save` button or `Cmd+S` / `Ctrl+S`, alerting if disk files were modified externally.
   - Watches the workspace directory via `watchFolder` so external edits reload automatically without clobbering active unsaved work.
   - Persists line wrap preferences in `shared("file-editor.wrap")`.
-  - Persists the last find query, toggles, replace text, replace-row state and preserve-case flag in `shared("file-editor.find")`; opening find on a Markdown/SVG preview switches to Code view, since the read-only match view is the only surface that can scroll a match into view.
+  - Persists the last find query, toggles, replace text, replace-row state and preserve-case flag in `shared("file-editor.find")`; opening find on a Markdown/SVG preview switches to Code view, where matches can be marked.
   - In-editor replacement supports literal inserts in plain mode and `$0` / `$&`, `$1`…`$99`, `$$`, `\n`, `\t`, `\\` plus `\u` / `\l` / `\U` / `\L` / `\E` in regex mode; unknown escapes keep their backslash. Preserve case follows VS Code: all-upper → upper, all-lower → lower, mixed case adjusts only the first letter, and hyphen/underscore segments are handled per segment. Replacements run back to front so untouched text (including CRLF and a trailing newline) stays byte-identical; Replace All recomputes matches without the 5,000 display cap, zero matches is a no-op, and `Cmd+Z` is only consumed when the replace undo stack is non-empty.
-  - Regex anchors match every line, whole-word keeps alternation candidates (`foo|foobar`), and the read-only view slices long lines horizontally to keep the current match visible. A `find` prop is applied once per file (including its replace fields), and Escape is scoped to the find widget's key context so it does not swallow Escape elsewhere.
-  - `EditorState` has no selection, cursor, scroll-to-line or decoration API, so the find widget renders its own virtualised read-only text view and leaves the native editor state untouched. Editing pauses while find is open; unsaved edits survive.
+  - Regex anchors match every line, whole-word keeps alternation candidates (`foo|foobar`). A `find` prop is applied once per file (including its replace fields), and Escape is scoped to the find widget's key context so it does not swallow Escape elsewhere.
+  - The native editor stays mounted while find is open. `EditorOverlay` draws match boxes over it and lets every event through, so opening and closing find moves nothing. Boxes hide where rows are not lines (wrapped or folded text).
 
   - Zooms raster images and SVG previews at 25%–400%; 100% fits the pane and higher levels scroll in both directions.
   - Releasing or closing tabs cleanly frees `EditorState` instances, invalidates watch tokens, and deletes cached preview copies.
@@ -73,8 +73,10 @@ Inside any Herdr sidebar, split pane, or dedicated tab:
   - `main.js`: Main dual-mode View component handling tree navigation, tab management, toolbar interactions, and editor rendering.
   - `file-logic.js`: Pure, deterministic helpers for language mapping, Markdown block parsing, SVG preview preparation, picture zoom levels, location resolution, spreadsheet file classification, and tab deduplication.
   - `spreadsheet.js`: Pure CSV/TSV parsing and XLSX/XLSM OOXML reading, plus visible table range and column-width helpers.
-  - `find-logic.js`: Pure match/search/replace engine (query → regex, match scanning, counters, wrap/step, line lookup, highlight segments, context trimming, globs, rg/grep parsing, grouping/capping, summaries, replacement expansion, preserve case, back-to-front application, single-match next selection, inline diff segments, safe file-replace planning, confirmation text).
-  - `find-view.js`: Find bar and replace row, virtualised read-only match view and the SEARCH sidebar section (replace row, inline diff, hover actions).
+  - `find-logic.js`: Pure match/search/replace engine (query → regex, match scanning, counters, wrap/step, line lookup, context trimming, globs, rg/grep parsing, grouping/capping, summaries, replacement expansion, preserve case, back-to-front application, single-match next selection, inline diff segments, safe file-replace planning, confirmation text).
+  - `find-view.js`: Find bar and replace row, and the SEARCH sidebar section (replace row, inline diff, hover actions).
+  - `editor-overlay.js` / `editor-scroll.js`: match boxes over the editor, and a repeat of its scroll arithmetic (Herdr 0.1.18) to place them.
+  - `minimap.js` / `minimap-logic.js`: the code overview.
   - `mod.json`: Herdr mod manifest (`"place": "none"`).
   - Vector SVG icons: `chevron-down.svg`, `chevron-right.svg`, `folder.svg`, `file.svg`, `copy.svg`, `refresh.svg`, `search.svg`, `arrow-up.svg`, `arrow-down.svg`, `close.svg`, `replace.svg`, `replace-all.svg`.
 
@@ -85,7 +87,7 @@ Inside any Herdr sidebar, split pane, or dedicated tab:
 
 - Keep the mod name `file-editor` stable because assets are loaded from `mods/file-editor/*.svg`.
 - `EditorState.new` must never be called inside `render()`. Always instantiate in `loadFile` or event handlers and release previous instances via `this.code?.release()`.
-- `EditorState` exposes only `value`, `set_value`, `on` and `release`. Find must not look for selection/cursor/scroll APIs; it owns the read-only match view and must never recreate or `set_value` the editor just because the widget opens or closes. Replacement is the one deliberate `set_value` caller, and it owns the dirty flag and the in-memory undo snapshot because `set_value` may reset native undo.
+- `EditorState` can read and set a selection but has no scroll API. Find must never replace, recreate or `set_value` the editor just because the widget opens or closes. Select through `EditorOverlay.select`, and call `textReplaced()` after `set_value`, or the boxes drift. Replace All owns the dirty flag and an undo snapshot because `set_value` may reset native undo.
 - Files-pane replace must never write a file open in an editor tab with unsaved edits. The check combines `shared("file-editor.openTabs")` with `dirtyFileKeys` (kept outside the bounded LRU cache); stale cached edits from a closed tab must not block a write.
 - Never pass `null` or `undefined` to `.child()` to prevent GPUI rendering panics.
 
