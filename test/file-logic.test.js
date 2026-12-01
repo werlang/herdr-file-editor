@@ -1932,6 +1932,7 @@ test("buildSplitPaneRequest - creates split request for new-pane or terminal", (
     mod: "new-pane",
     props: {
       direction: "right",
+      parent: "p-current",
       space: "sp-1",
       folder: "/work/repo",
     },
@@ -1945,6 +1946,7 @@ test("buildSplitPaneRequest - creates split request for new-pane or terminal", (
     mod: "new-pane",
     props: {
       direction: "down",
+      parent: "p-current",
       space: "sp-1",
       folder: "/work/repo",
     },

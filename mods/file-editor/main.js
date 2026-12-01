@@ -4747,16 +4747,24 @@ export default class FileEditor extends View {
     }
 
     if (placement.action === "replace-pane") {
+      const meta = shared("new-pane.meta")?.[placement.targetPaneId];
+      const direction = meta?.direction === "down" ? "down" : "right";
+      // Splitting the chooser then closing it hands its space to the neighbour, so
+      // the file ends up small. Close the chooser and split its parent instead:
+      // the halves stay equal.
+      const parent = meta?.parent;
+      const splitTarget = parent && currentTabPanes.some((p) => p.pane === parent) ? parent : placement.targetPaneId;
       const tabProps = { folder: this.root, file: path };
       if (this.on) tabProps.on = this.on;
       if (options?.find) tabProps.find = options.find;
+      if (splitTarget !== placement.targetPaneId) run("pane.close", { pane: placement.targetPaneId });
       run("pane.split", {
-        direction: "right",
-        pane: placement.targetPaneId,
+        direction,
+        pane: splitTarget,
         mod: "file-editor",
         props: tabProps,
       });
-      run("pane.close", { pane: placement.targetPaneId });
+      if (splitTarget === placement.targetPaneId) run("pane.close", { pane: placement.targetPaneId });
 
       const nextOpenTabs = {
         ...updatedOpenTabs,

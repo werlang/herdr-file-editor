@@ -2593,6 +2593,7 @@ export function buildSplitPaneRequest(direction = "right", paneId = null, spaceI
   if (paneId) req.pane = paneId;
   if (!withChooser) return req;
   const props = { direction: normDir };
+  if (paneId) props.parent = paneId;
   if (spaceId) props.space = spaceId;
   if (rootFolder) props.folder = rootFolder;
   req.mod = "new-pane";
