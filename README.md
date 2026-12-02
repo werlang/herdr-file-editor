@@ -48,6 +48,7 @@ herdr-app do pane.split --direction right --mod file-editor
 - **Right-click to act.** Open, place in an empty pane, copy path, rename or delete (it asks first).
 - **Drag to copy or move.** Drop files from Finder to copy them into a local workspace, or drag entries within the Explorer to move them. A folder row is the destination, a file row uses its parent, and blank space uses the workspace root. Existing items keep their names and contents.
 - **See the drop destination.** An accent outline marks the destination folder or the tree when the destination is the workspace root.
+- **Delete several entries at once.** Use `Cmd`/`Ctrl` + click to toggle entries and `Shift` + click to select a range. Press `Delete` or use **Delete** from a selected row's context menu to review and confirm the batch.
 
 ### A separate file tab group
 

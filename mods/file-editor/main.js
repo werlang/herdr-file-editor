@@ -17,6 +17,7 @@ import { View, div, svg, image } from "gpui-kit";
 import { FileEditorGroup, openInFileGroup } from "./file-group.js";
 import { PdfPreview } from "./pdf-preview.js";
 import { fileDropCommand, pathIsWithin, treeMoveDestination } from "./file-drop.js";
+import { pruneTreeSelection, treeDeletionTargets, treeSelectionRange } from "./tree-selection.js";
 import { v_flex, h_flex, Editor, EditorState, Input, InputState, Scrollbar } from "gpui-base";
 import { readFile as readBinaryFile } from "fs/promises";
 import {
@@ -4313,6 +4314,8 @@ export default class FileEditor extends View {
     this.selectedFile = null;
     this.hoveredPath = null;
     this.treeDrag = null;
+    this.treeSelection = new Map();
+    this.treeSelectionAnchor = null;
     this.dropTarget = null;
     this.previewFiles = new Set();
     this.pendingFileOpen = null;
@@ -4481,6 +4484,11 @@ export default class FileEditor extends View {
    * @param {boolean} [triggerNotify=true]
    */
   applyActiveFileSelection(filePath, cx, triggerNotify = true) {
+    const isNewSelection = this.selectedFile !== filePath;
+    if (isNewSelection && !this.filesFocusHandle?.is_focused()) {
+      this.treeSelection.clear();
+      this.treeSelectionAnchor = null;
+    }
     this.selectedFile = filePath;
 
     const ancestors = getAncestorFolders(filePath);
@@ -4712,6 +4720,8 @@ export default class FileEditor extends View {
       this.hoveredPath = null;
       this.treeDrag = null;
       this.treePressed = false;
+      this.treeSelection.clear();
+      this.treeSelectionAnchor = null;
       this.dropTarget = null;
       this.contextMenu = null;
       this.closeModals();
@@ -4810,6 +4820,7 @@ export default class FileEditor extends View {
    */
   toggle(path, cx) {
     if (this.folders.has(path)) {
+      pruneTreeSelection(this.treeSelection, path, false);
       for (const folder of [...this.folders]) {
         if (folder === path || folder.startsWith(path + "/")) {
           this.folders.delete(folder);
@@ -5219,6 +5230,7 @@ export default class FileEditor extends View {
           this.selectedFile = newPath;
           setShared("file-editor.activeFile", { root, file: newPath });
         }
+        if (this.root === root && this.on === on) this.remapTreeSelection(oldPath, newPath);
 
         const openTabs = shared("file-editor.openTabs");
         if (openTabs && typeof openTabs === "object") {
@@ -5270,24 +5282,27 @@ export default class FileEditor extends View {
   }
 
   /**
-   * Opens the delete confirmation dialog for a given path.
+   * Confirms a snapshot of the Explorer selection or the unselected context-menu row.
    *
    * @param {string} path
    * @param {boolean} isDir
    * @param {import("gpui-kit").ViewContext} cx
    */
   openDeleteDialog(path, isDir, cx) {
+    if (this.actionPending || !this.context?.cwd) return;
+    const targets = this.deleteTargetsFor(path, isDir);
+    if (!targets.length) return;
     this.closeRowContextMenu();
-    const { base, dir } = splitPathInfo(path);
-    this.renameDialog = null;
-    this.deleteDialog = {
-      path,
-      isDir,
-      name: base,
-      dir,
-      error: null,
-    };
+    this.closeModals();
+    this.filesFocusHandle?.focus();
+    this.deleteDialog = { targets, context: this.context, error: null };
     cx.notify();
+  }
+
+  /** A menu on an unselected row always deletes that row alone. */
+  deleteTargetsFor(path, isDir) {
+    if (path && !this.treeSelection.has(path)) return [{ path, isDir }];
+    return treeDeletionTargets(this.treeSelection);
   }
 
   /**
@@ -5297,75 +5312,85 @@ export default class FileEditor extends View {
    */
   submitDelete(cx) {
     const dialog = this.deleteDialog;
-    if (!dialog || this.actionPending) return;
-
-    const root = this.root;
-    const on = this.on;
-    const isDir = dialog.isDir;
-    const path = dialog.path;
-    const parentFolder = dialog.dir || "";
+    if (!dialog || this.actionPending || !this.current(dialog.context)) return;
+    const { cwd: root, on } = dialog.context;
 
     this.actionPending = true;
     dialog.error = null;
     cx.notify();
 
     cx.spawn(async (cx) => {
+      const failed = [];
+      let deleted = 0;
       try {
-        await deletePath(root, path, isDir, on);
-
-        if (this.selectedFile === path || (isDir && this.selectedFile?.startsWith(path + "/"))) {
-          this.selectedFile = null;
+        for (const target of dialog.targets) {
+          try {
+            await deletePath(root, target.path, target.isDir, on);
+          } catch (error) {
+            failed.push({ ...target, reason: error?.message || String(error) });
+            continue;
+          }
+          deleted++;
+          this.finishTreeDeletion(dialog.context, target);
         }
-
-        const openTabs = shared("file-editor.openTabs");
-        if (openTabs && typeof openTabs === "object") {
-          const oldKey = root ? `${root}/${path}` : path;
-          if (openTabs[oldKey]) {
-            const entry = openTabs[oldKey];
-            delete openTabs[oldKey];
-            setShared("file-editor.openTabs", openTabs);
-            if (entry.tabId) {
-              try {
-                run("tab.close", { id: entry.tabId });
-              } catch {}
-            }
+        if (this.deleteDialog === dialog) {
+          if (failed.length) {
+            dialog.targets = failed.map(({ path, isDir }) => ({ path, isDir }));
+            dialog.error = `${failed.length} failed. ${failed[0].path}: ${failed[0].reason}`;
+          } else {
+            this.closeModals(cx);
           }
         }
-
-        if (isDir) {
-          this.folders = removeDeletedFolderSet(this.folders, path);
-          this.entries = removeDeletedFolderEntries(this.entries, path);
-        }
-
-        const removedEntries = removeDeletedFileStates(fileTabStates, path, root);
-        for (const { entry } of removedEntries) {
-          entry.code?.release();
-        }
-        const deletedKey = toFileKey(root, path);
-        for (const key of Array.from(dirtyFileKeys)) {
-          if (key === deletedKey || key.startsWith(`${deletedKey}/`)) dirtyFileKeys.delete(key);
-        }
-
-        if (this.context) {
-          await this.loadFolder(parentFolder, this.context);
-        }
-
-        this.closeModals(cx);
-        notify({
-          title: isDir ? "Folder deleted" : "File deleted",
-          body: dialog.name,
-          level: "info",
-          timeout: 2000,
-        });
-      } catch (err) {
-        if (this.deleteDialog) {
-          this.deleteDialog.error = err?.message || String(err) || "Failed to delete";
+        if (deleted) {
+          notify({ title: `Deleted ${deleted} ${deleted === 1 ? "item" : "items"}`, level: "info", timeout: 2000 });
         }
       } finally {
         this.actionPending = false;
+        if (!this.closed && this.current(dialog.context)) {
+          this.refresh(cx);
+          if (deleted && this.search.query.trim()) this.scheduleSearch(cx);
+        }
         cx.notify();
       }
     });
+  }
+
+  /** Removes tree and editor references for one successfully deleted entry. */
+  finishTreeDeletion(context, { path, isDir }) {
+    const root = context.cwd;
+    const deletedKey = toFileKey(root, path);
+    const openTabs = shared("file-editor.openTabs") ?? {};
+    let tabsChanged = false;
+    for (const [key, entry] of Object.entries(openTabs)) {
+      if (key !== deletedKey && !(isDir && pathIsWithin(key, deletedKey))) continue;
+      delete openTabs[key];
+      tabsChanged = true;
+      if (entry?.tabId) {
+        try {
+          run("tab.close", { id: entry.tabId });
+        } catch {}
+      }
+    }
+    if (tabsChanged) setShared("file-editor.openTabs", openTabs);
+    for (const { entry } of removeDeletedFileStates(fileTabStates, path, root)) {
+      try {
+        entry.code?.release();
+      } catch {}
+    }
+    for (const key of dirtyFileKeys) {
+      if (pathIsWithin(key, deletedKey)) dirtyFileKeys.delete(key);
+    }
+
+    if (!this.current(context)) return;
+    if (this.selectedFile && pathIsWithin(this.selectedFile, path)) this.selectedFile = null;
+    pruneTreeSelection(this.treeSelection, path);
+    if (this.treeSelectionAnchor && pathIsWithin(this.treeSelectionAnchor, path)) {
+      this.treeSelectionAnchor = this.treeSelection.keys().next().value ?? null;
+    }
+    if (isDir) {
+      this.folders = removeDeletedFolderSet(this.folders, path);
+      this.entries = removeDeletedFolderEntries(this.entries, path);
+    }
   }
 
   /**
@@ -5435,6 +5460,20 @@ export default class FileEditor extends View {
 
     const commandOrControl = Boolean(event.modifiers?.platform || event.modifiers?.control);
     const key = String(event.key ?? "").toLowerCase();
+    if (this.sections.explorer && this.filesFocusHandle?.is_focused() && this.treeSelection.size && !event.is_held) {
+      if ((key === "delete" || key === "backspace") && !event.modifiers?.alt && !event.modifiers?.control && !event.modifiers?.shift) {
+        cx.stop_propagation();
+        this.openDeleteDialog(null, false, cx);
+        return;
+      }
+      if (key === "escape") {
+        this.treeSelection.clear();
+        this.treeSelectionAnchor = null;
+        cx.stop_propagation();
+        cx.notify();
+        return;
+      }
+    }
     const isSearchShortcut =
       event.keystroke === "cmd-shift-f" ||
       event.keystroke === "ctrl-shift-f" ||
@@ -6428,10 +6467,14 @@ export default class FileEditor extends View {
     const dialog = this.deleteDialog;
     if (!dialog) return null;
 
-    const title = dialog.isDir ? "Delete Folder" : "Delete File";
-    const question = dialog.isDir
-      ? `Are you sure you want to delete "${dialog.name}" and all its contents?`
-      : `Are you sure you want to delete "${dialog.name}"?`;
+    const [first] = dialog.targets;
+    const count = dialog.targets.length;
+    const includesFolder = dialog.targets.some((target) => target.isDir);
+    const title = count > 1 ? `Delete ${count} Items` : first.isDir ? "Delete Folder" : "Delete File";
+    const question = count > 1
+      ? includesFolder ? "Delete the selected items and all contents of selected folders?" : "Delete the selected files?"
+      : `Delete "${splitPathInfo(first.path).base}"${first.isDir ? " and all its contents" : ""}?`;
+    const listed = dialog.targets.slice(0, 4);
 
     return v_flex()
       .id("files-delete-backdrop")
@@ -6487,7 +6530,14 @@ export default class FileEditor extends View {
               .text_color(t.muted)
               .child(question)
           )
-          .when(dialog.isDir, (el) =>
+          .when(count > 1, (el) =>
+            el.child(
+              v_flex().gap(2).text_size(11).text_color(t.muted)
+                .children(listed.map(({ path }) => div().truncate().child(path)))
+                .when(count > listed.length, (list) => list.child(`and ${count - listed.length} more`))
+            )
+          )
+          .when(includesFolder, (el) =>
             el.child(
               div()
                 .text_size(11)
@@ -6667,6 +6717,9 @@ export default class FileEditor extends View {
   renderRowContextMenu(t) {
     const menu = this.contextMenu;
     if (!menu) return null;
+    const deleteCount = this.deleteTargetsFor(menu.path, menu.dir).length;
+    const deleteLabel = deleteCount > 1 ? `Delete ${deleteCount} items…` : "Delete";
+
     const activeSpace = (spaces() || []).find((s) => s.active);
     const activeTab = (activeSpace?.tabs ?? []).find((t) => t.active);
     const tabPanes = activeTab ? (panes() || []).filter((p) => p.tab === activeTab.id) : [];
@@ -6733,7 +6786,7 @@ export default class FileEditor extends View {
           .child(item("files-menu-copy", "Copy path", "mods/file-editor/copy.svg", (cx) => this.copyPathToClipboard(menu.path, menu.dir, cx)))
           .child(item("files-menu-rename", "Rename", "mods/file-editor/rename.svg", (cx) => this.openRenameDialog(menu.path, menu.dir, cx)))
           .child(
-            item("files-menu-delete", "Delete", "mods/file-editor/trash.svg", (cx) => this.openDeleteDialog(menu.path, menu.dir, cx), {
+            item("files-menu-delete", deleteLabel, "mods/file-editor/trash.svg", (cx) => this.openDeleteDialog(menu.path, menu.dir, cx), {
               danger: true,
             })
           )
@@ -6822,6 +6875,37 @@ export default class FileEditor extends View {
     if (sources.length) this.transferDroppedEntries(folder, sources, null, cx);
   }
 
+  /** Handles Explorer selection modifiers independently of opening or expanding the row. */
+  clickTreeRow(path, isDir, visible, event, cx) {
+    const { shift, control, platform } = event.modifiers ?? {};
+    if (shift) {
+      const anchor = this.treeSelectionAnchor ?? this.selectedFile;
+      this.treeSelectionAnchor = visible.some((row) => row.path === anchor) ? anchor : path;
+      const range = treeSelectionRange(visible, this.treeSelectionAnchor, path);
+      if (!control && !platform) this.treeSelection.clear();
+      for (const row of range) this.treeSelection.set(row.path, row.isDir);
+      cx.notify();
+      return;
+    }
+    const hadAnchor = this.treeSelectionAnchor !== null;
+    this.treeSelectionAnchor = path;
+    if (control || platform) {
+      if (!hadAnchor && this.selectedFile) {
+        const active = visible.find((row) => row.path === this.selectedFile);
+        if (active) this.treeSelection.set(active.path, active.isDir);
+      }
+      if (this.treeSelection.has(path)) this.treeSelection.delete(path);
+      else this.treeSelection.set(path, isDir);
+      cx.notify();
+      return;
+    }
+    this.treeSelection.clear();
+    this.treeSelection.set(path, isDir);
+    cx.notify();
+    if (isDir) this.toggle(path, cx);
+    else this.openFileTab(path, cx, { permanent: event.click_count >= 2 });
+  }
+
   /** Updates open, cached, and selected editor paths after a successful tree move. */
   retargetMovedEntry(context, { path: source, destination, isDir }) {
     const { cwd: root, on } = context;
@@ -6864,10 +6948,18 @@ export default class FileEditor extends View {
 
     if (!this.current(context)) return;
     if (this.selectedFile) this.selectedFile = remap(this.selectedFile);
+    this.remapTreeSelection(source, destination);
     if (isDir) {
       this.folders = remapRenamedFolderSet(this.folders, source, destination);
       this.entries = remapRenamedFolderEntries(this.entries, source, destination);
     }
+  }
+
+  /** Keeps selected paths current after renaming or moving an entry. */
+  remapTreeSelection(source, destination) {
+    const remap = (path) => pathIsWithin(path, source) ? destination + path.slice(source.length) : path;
+    this.treeSelection = new Map([...this.treeSelection].map(([path, isDir]) => [remap(path), isDir]));
+    if (this.treeSelectionAnchor) this.treeSelectionAnchor = remap(this.treeSelectionAnchor);
   }
 
   /** Runs a copy batch or one tree move against the workspace captured at drop time. */
@@ -6946,17 +7038,19 @@ export default class FileEditor extends View {
    * @param {Array<import("gpui-kit").Element>} out
    * @param {Record<string, string>} t
    * @param {boolean} acceptsDrops - Whether this is the workspace Explorer.
+   * @param {{path: string, isDir: boolean}[]} visible - Shared visible order for Shift-click.
    * @returns {Array<import("gpui-kit").Element>}
    */
-  rows(prefix, depth, out, t, acceptsDrops) {
+  rows(prefix, depth, out, t, acceptsDrops, visible = []) {
     if (out.length >= TOTAL || depth > 40) return out;
     for (const entry of this.entries.get(prefix) ?? []) {
       if (out.length >= TOTAL) break;
       const path = prefix ? `${prefix}/${entry.name}` : entry.name;
+      visible.push({ path, isDir: entry.dir });
       const absPath = this.root ? resolveAbsolutePath(this.root, path) : "";
       const open = this.folders.has(path);
       const mark = this.marks[`${this.root}/${path}`] || this.marks[path];
-      const isSelected = this.selectedFile === path;
+      const isSelected = this.treeSelectionAnchor === null ? this.selectedFile === path : this.treeSelection.has(path);
       const isHovered = this.hoveredPath === path;
       const isPreview = !entry.dir && this.previewFiles?.has(path);
       const dropFolder = entry.dir ? path : prefix;
@@ -6995,7 +7089,8 @@ export default class FileEditor extends View {
             cx.notify();
           })
           .on_click((event, cx) => {
-            if (entry.dir) this.toggle(path, cx);
+            if (acceptsDrops) this.clickTreeRow(path, entry.dir, visible, event, cx);
+            else if (entry.dir) this.toggle(path, cx);
             else this.openFileTab(path, cx, { permanent: event.click_count >= 2 });
           })
           .child(
@@ -7047,7 +7142,7 @@ export default class FileEditor extends View {
             )
           )
       );
-      if (entry.dir && open) this.rows(path, depth + 1, out, t, acceptsDrops);
+      if (entry.dir && open) this.rows(path, depth + 1, out, t, acceptsDrops, visible);
     }
     return out;
   }
