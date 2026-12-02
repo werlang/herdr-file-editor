@@ -239,6 +239,11 @@ export function isXlsxFile(filePath) {
   return spreadsheetKind(filePath) === "xlsx";
 }
 
+/** Returns whether a file should open in the binary PDF preview. */
+export function isPdfFile(filePath) {
+  return splitPathInfo(filePath).ext === "pdf";
+}
+
 /** Longest intrinsic side of a generated SVG preview, in pixels. */
 export const SVG_PREVIEW_SIZE = 1600;
 
@@ -322,7 +327,7 @@ export function prepareSvgPreview(text, maxSize = SVG_PREVIEW_SIZE) {
 /**
  * Determines the default view mode for a file ("preview" or "code").
  * Markdown, SVG, CSV and TSV files default to "preview" unless explicitly set
- * to "code". XLSX workbooks always use "preview" because their binary source
+ * to "code". XLSX workbooks and PDFs always use "preview" because their source
  * cannot be edited as text. All other files use "code".
  *
  * @param {string} filePath
@@ -330,7 +335,7 @@ export function prepareSvgPreview(text, maxSize = SVG_PREVIEW_SIZE) {
  * @returns {"preview" | "code"}
  */
 export function defaultViewMode(filePath, requestedMode) {
-  if (isXlsxFile(filePath)) return "preview";
+  if (isXlsxFile(filePath) || isPdfFile(filePath)) return "preview";
   if (isMarkdownFile(filePath) || isSvgFile(filePath) || isCsvFile(filePath)) {
     return requestedMode === "code" ? "code" : "preview";
   }

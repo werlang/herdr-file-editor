@@ -337,6 +337,9 @@ test("defaultViewMode - markdown and svg default to preview, others to code", ()
   assert.equal(defaultViewMode("report.xlsx"), "preview");
   assert.equal(defaultViewMode("report.xlsx", "code"), "preview");
   assert.equal(defaultViewMode("report.xlsm"), "preview");
+  assert.equal(defaultViewMode("chapter.PDF"), "preview");
+  assert.equal(defaultViewMode("chapter.pdf", "code"), "preview");
+  assert.equal(defaultViewMode("chapter.pdf.txt"), "code");
 
   // Non-previewable (always code)
   assert.equal(defaultViewMode("main.js"), "code");

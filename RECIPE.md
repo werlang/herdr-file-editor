@@ -28,6 +28,7 @@ Inside any Herdr sidebar, split pane, or dedicated tab:
   - **Code View**: Interactive editor with line numbers, code folding, theme-matched syntax highlighting, user font settings, and in-place editing.
   - **Markdown Preview**: GitHub-style rendering (headings with rules, code boxes, bordered tables, quote bars, task lists) in a centered, readable 880px max-width column.
   - **SVG Preview**: `prepareSvgPreview` writes an enlarged copy to `cache/file-editor/` so the host rasterizes small icon view boxes crisply, and the preview is drawn on a light canvas so black `currentColor` fallbacks remain visible.
+  - **PDF Preview**: Local PDF files open read-only with a page counter, previous and next buttons, and the same zoom controls as images. macOS uses PDFKit. Linux and Windows require Poppler's `pdfinfo` and `pdftoppm` on PATH.
   - **Edge State Banners**: Friendly centered messages for deleted/missing files (`"This file is no longer available"`), binary files (`"Binary file · no text preview"`), or files truncated past 400,000 characters.
   - **Spreadsheet Limits**: Tables stop at 2,000 rows × 100 columns and 500 characters per cell; the toolbar shows a limit note when a sheet is capped. Workbooks above the 8 MiB `exec` transport budget show a friendly notice.
 

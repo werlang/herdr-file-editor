@@ -7,7 +7,7 @@
  * Mode 2 (File Editor Tab): When props().file is set, renders a full-pane editor tab with:
  * - Syntax highlighting (Editor / EditorState) for code and configuration files.
  * - GitHub-style Markdown preview (markdown-view.js) for .md / .markdown / .mdx.
- * - Rendered SVG preview for .svg, with a Code view toggle.
+ * - Rendered SVG preview with a Code view toggle, and read-only PDF page previews.
  * - Table previews for .csv / .tsv and .xlsx / .xlsm workbooks.
  * - Zoomable, pannable raster image and SVG previews (25%–400%).
  * - Soft-wrap toggle, copy button, file reload, and live disk watching.
@@ -15,6 +15,7 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { FileEditorGroup, openInFileGroup } from "./file-group.js";
+import { PdfPreview } from "./pdf-preview.js";
 import { v_flex, h_flex, Editor, EditorState, Input, InputState, Scrollbar } from "gpui-base";
 import { readFile as readBinaryFile } from "fs/promises";
 import {
@@ -45,6 +46,7 @@ import {
   isSvgFile,
   isCsvFile,
   isXlsxFile,
+  isPdfFile,
   spreadsheetKind,
   prepareSvgPreviewInfo,
   defaultViewMode,
@@ -572,6 +574,7 @@ export default class FileEditor extends View {
       return;
     }
     this.closed = true;
+    this.pdfPreview?.close();
     this.watched = null;
     this.watchToken = null;
     this.hoveredPath = null;
@@ -645,6 +648,7 @@ export default class FileEditor extends View {
   /** Cancel file watchers before the group drops this retained view. */
   releaseGroupEditor() {
     this.closed = true;
+    this.pdfPreview?.close();
     this.watchToken = null;
     const pendingFind = shared("file-editor.groupFind") ?? {};
     if (pendingFind[this.groupTab]) {
@@ -702,7 +706,8 @@ export default class FileEditor extends View {
     this.sheetScrolls = cached?.sheetScrolls ?? {};
     this.sheetScrollX = cached?.sheetScrollX ?? 0;
     this.sheetScrollY = cached?.sheetScrollY ?? 0;
-    if (this.isXlsx) this.isBinary = true;
+    if (this.isXlsx || this.isPdf) this.isBinary = true;
+    if (this.isPdf) this.pdfPreview = new PdfPreview(cached?.pdfPage);
     this.imageSrc = cached?.imageSrc ?? null;
     this.imageLoading = false;
     this.imageSize = cached?.imageSize ?? null;
@@ -737,7 +742,7 @@ export default class FileEditor extends View {
     // the same props; without this record find would reopen and jump back to
     // the original line every time.
     const shouldOpenPropFind =
-      Boolean(propFind?.query) && Boolean(propSignature) && propSignature !== consumedFindSignature;
+      !this.isPdf && Boolean(propFind?.query) && Boolean(propSignature) && propSignature !== consumedFindSignature;
     const activePropFind = shouldOpenPropFind ? propFind : null;
     this.findPropSignature = shouldOpenPropFind ? propSignature : consumedFindSignature;
     this.find = {
@@ -854,6 +859,7 @@ export default class FileEditor extends View {
       isTruncated: this.isTruncated,
       viewMode: this.viewMode,
       imageZoom: this.imageZoom,
+      pdfPage: this.pdfPreview?.page ?? existing.pdfPage,
       imageSize: this.imageSize,
       imageSrc: this.imageSrc ?? existing.imageSrc,
       pictureViewport: this.pictureViewport ?? existing.pictureViewport,
@@ -880,6 +886,7 @@ export default class FileEditor extends View {
     savePersistedTabState(this.fileKey, {
       viewMode: updated.viewMode,
       imageZoom: updated.imageZoom,
+      pdfPage: updated.pdfPage,
       wrap: updated.wrap,
       mdScrollY: updated.mdScrollY,
       pictureScrollX: updated.pictureScrollX,
@@ -989,6 +996,11 @@ export default class FileEditor extends View {
     this.isSvg = isSvgFile(this.file);
     this.isCsv = isCsvFile(this.file);
     this.isXlsx = isXlsxFile(this.file);
+    this.isPdf = isPdfFile(this.file);
+    if (!this.isPdf && this.pdfPreview) {
+      this.pdfPreview.close();
+      this.pdfPreview = null;
+    }
     this.spreadsheetKind = spreadsheetKind(this.file);
   }
 
@@ -998,7 +1010,7 @@ export default class FileEditor extends View {
    * @returns {boolean}
    */
   showsCodeView() {
-    if (this.isImage || this.isXlsx) return false;
+    if (this.isImage || this.isXlsx || this.isPdf) return false;
     return !this.hasPreviewToggle() || this.viewMode === "code";
   }
 
@@ -1063,7 +1075,8 @@ export default class FileEditor extends View {
         this.sheetScrollY = 0;
         this.sheetScrolls = {};
       }
-      this.isBinary = this.isXlsx;
+      this.isBinary = this.isXlsx || this.isPdf;
+      if (this.isPdf && this.find?.open) this.closeFind(cx, { focus: false });
       this.viewMode = defaultViewMode(this.file, this.viewMode);
       this.fileKey = toFileKey(this.root, this.file);
       this.loadFile(cx);
@@ -1188,6 +1201,10 @@ export default class FileEditor extends View {
    * @param {import("gpui-kit").ViewContext} cx
    */
   loadFile(cx) {
+    if (this.isPdf) {
+      this.loadPdfPage(cx);
+      return;
+    }
     if (this.isXlsx) {
       this.loadSpreadsheet(cx);
       return;
@@ -1269,6 +1286,7 @@ export default class FileEditor extends View {
           this.updateCachedTabState();
         }
       } catch {
+        if (this.closed) return;
         this.fileError = "Cannot preview this file (binary, too large, or unreadable)";
         this.rawText = null;
         this.preparedText = null;
@@ -1318,6 +1336,7 @@ export default class FileEditor extends View {
    * @returns {string}
    */
   readonlyReason() {
+    if (this.isPdf) return "PDF preview is read-only";
     return readonlyReason({
       isBinary: this.isBinary,
       isImage: this.isImage,
@@ -1592,7 +1611,7 @@ export default class FileEditor extends View {
 
     if (isFindShortcut && !event.is_held) {
       cx.stop_propagation();
-      if (!this.isImage) this.openFind(cx, { seedSelection: true });
+      if (!this.isImage && !this.isPdf) this.openFind(cx, { seedSelection: true });
       return;
     }
 
@@ -1729,7 +1748,7 @@ export default class FileEditor extends View {
    * @param {import("gpui-kit").ViewContext} cx
    */
   focusEditor(cx) {
-    if (this.closed || this.isImage || this.isXlsx || (this.hasPreviewToggle() && this.viewMode !== "code")) {
+    if (this.closed || !this.showsCodeView()) {
       return;
     }
     const attempt = () => {
@@ -1775,7 +1794,7 @@ export default class FileEditor extends View {
    *   control (the find input) should keep the keyboard.
    */
   setViewMode(mode, cx, options = {}) {
-    if (this.isXlsx) return;
+    if (this.isXlsx || this.isPdf) return;
     if (this.viewMode === mode) return;
     if (mode === "preview") {
       this.gotoLineOpen = false;
@@ -1803,14 +1822,13 @@ export default class FileEditor extends View {
   }
 
   /**
-   * Whether the active tab shows a picture that can be zoomed: a raster image,
-   * or an SVG while its rendered preview (not the code view) is selected.
+   * Whether the active tab shows a zoomable raster image, PDF page or SVG preview.
    * Remote files have no preview at all, so they offer no controls.
    *
    * @returns {boolean}
    */
   showsPicturePreview() {
-    return !this.on && (this.isImage || (this.isSvg && this.viewMode === "preview"));
+    return !this.on && (this.isImage || this.isPdf || (this.isSvg && this.viewMode === "preview"));
   }
 
   /**
@@ -1882,7 +1900,7 @@ export default class FileEditor extends View {
     const previous = this.tabViewport;
     if (previous && previous.width === width && previous.height === height) return;
     this.tabViewport = { width, height };
-    if (this.isImage || this.isSvg) {
+    if (this.isImage || this.isSvg || this.isPdf) {
       this.pictureViewport = this.tabViewport;
     }
     this.updateCachedTabState({ tabViewport: this.tabViewport, pictureViewport: this.pictureViewport });
@@ -1959,6 +1977,44 @@ export default class FileEditor extends View {
   }
 
   /**
+   * Shows the current PDF page and navigation that stays within page bounds.
+   * @param {Record<string, string>} t
+   */
+  renderPdfControls(t) {
+    const { page, count, loading } = this.pdfPreview;
+    const button = (id, label, title, target) => {
+      const enabled = !loading && target >= 1 && target <= count;
+      return div()
+        .id(id)
+        .size(20)
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(4)
+        .text_size(16)
+        .text_color(t.muted)
+        .when(enabled, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)))
+        .when(!enabled, (el) => el.opacity(0.35))
+        .tooltip(title)
+        .on_click((_event, cx) => {
+          if (enabled) this.loadPdfPage(cx, target);
+        })
+        .child(label);
+    };
+    return h_flex()
+      .id("file-editor-pdf-pages")
+      .flex_none()
+      .items_center()
+      .gap(2)
+      .p(2)
+      .rounded(6)
+      .bg(t.raised)
+      .child(button("file-pdf-previous", "‹", "Previous page", page - 1))
+      .child(div().px(4).text_size(10).text_color(t.muted).child(`${page} / ${count}`))
+      .child(button("file-pdf-next", "›", "Next page", page + 1));
+  }
+
+  /**
    * Watches the root workspace folder to reload the active tab when modified externally.
    * Filters change events using shouldReloadWatchedFile to avoid unnecessary reloads.
    *
@@ -2011,7 +2067,7 @@ export default class FileEditor extends View {
    * @param {import("gpui-kit").ViewContext} cx
    */
   checkDiskChanges(cx) {
-    if (this.closed || this.loading || this.saving || this.dirty || !this.file || this.isXlsx) return;
+    if (this.closed || this.loading || this.saving || this.dirty || !this.file || this.isXlsx || this.isPdf) return;
 
     const root = this.root;
     const file = this.file;
@@ -2051,15 +2107,17 @@ export default class FileEditor extends View {
     const hasPreview = this.hasPreviewToggle();
     const { label: langLabel } = detectLanguage(this.file);
     const activeSheet = this.activeSpreadsheetSheet();
-    const lineLabel = this.isImage
-      ? `Image · ${(base.split(".").pop() || "").toUpperCase()}`
-      : this.isXlsx
-        ? this.spreadsheet
-          ? `${this.spreadsheet.sheets.length} sheet${this.spreadsheet.sheets.length === 1 ? "" : "s"} · Excel`
-          : "Excel"
-        : this.isCsv && this.viewMode === "preview" && activeSheet
-          ? `${Math.max(0, activeSheet.rows.length - 1)} rows × ${activeSheet.columnCount} cols · ${langLabel}`
-          : `${this.lineCount} line${this.lineCount === 1 ? "" : "s"} · ${langLabel}`;
+    const lineLabel = this.isPdf
+      ? "PDF"
+      : this.isImage
+        ? `Image · ${(base.split(".").pop() || "").toUpperCase()}`
+        : this.isXlsx
+          ? this.spreadsheet
+            ? `${this.spreadsheet.sheets.length} sheet${this.spreadsheet.sheets.length === 1 ? "" : "s"} · Excel`
+            : "Excel"
+          : this.isCsv && this.viewMode === "preview" && activeSheet
+            ? `${Math.max(0, activeSheet.rows.length - 1)} rows × ${activeSheet.columnCount} cols · ${langLabel}`
+            : `${this.lineCount} line${this.lineCount === 1 ? "" : "s"} · ${langLabel}`;
     const isCodeView = this.showsCodeView();
     const preview = this.isPreviewTab();
     const tabId = fileElementId("file-editor-tab", this.fileKey);
@@ -2136,7 +2194,7 @@ export default class FileEditor extends View {
                     )
                   )
               )
-              .when(!this.isImage && !this.isXlsx, (e) =>
+              .when(!this.isImage && !this.isXlsx && !this.isPdf, (e) =>
                 e.child(
                   h_flex()
                     .id("file-editor-copy")
@@ -2278,7 +2336,8 @@ export default class FileEditor extends View {
                 )
               )
               .when(this.showsPicturePreview(), (e) => e.child(this.renderZoomControls(t)))
-              .when(!this.isImage, (e) =>
+              .when((this.pdfPreview?.count ?? 0) > 0, (e) => e.child(this.renderPdfControls(t)))
+              .when(!this.isImage && !this.isPdf, (e) =>
                 e.child(
                   h_flex()
                     .id("file-editor-find")
@@ -2436,25 +2495,42 @@ export default class FileEditor extends View {
                       .text_color(t.dim)
                       .child(this.loading ? "Loading file…" : this.fileError)
                   )
-              : this.isImage
-                ? this.renderImageView(t)
-                : this.isXlsx
-                  ? this.renderSpreadsheetView(t)
-                  : !isCodeView
-                    ? isMarkdown
-                      ? this.renderMarkdownView(t)
-                      : isSvg
-                        ? this.renderSvgView(t)
-                        : this.renderSpreadsheetView(t)
-                    : this.minimap.wrap(
-                        this.renderCodeView(t),
-                        t,
-                        codeFont
-                      )
+              : this.isPdf
+                ? this.renderPdfView(t)
+                : this.isImage
+                  ? this.renderImageView(t)
+                  : this.isXlsx
+                    ? this.renderSpreadsheetView(t)
+                    : !isCodeView
+                      ? isMarkdown
+                        ? this.renderMarkdownView(t)
+                        : isSvg
+                          ? this.renderSvgView(t)
+                          : this.renderSpreadsheetView(t)
+                      : this.minimap.wrap(
+                          this.renderCodeView(t),
+                          t,
+                          codeFont
+                        )
           )
-          .when(this.find?.open && !this.isImage, (el) => el.child(renderFindBar(this, t)))
+          .when(this.find?.open && !this.isImage && !this.isPdf, (el) => el.child(renderFindBar(this, t)))
           .when(this.gotoLineOpen, (el) => el.child(this.renderGotoLine(t)))
       );
+  }
+
+  /**
+   * Requests the selected PDF page without loading the document as text.
+   * @param {import("gpui-kit").Context} cx
+   * @param {number} [page] One-based page to show, defaulting to the last page.
+   */
+  loadPdfPage(cx, page) {
+    if (this.closed || this.on || !this.file) return;
+    this.fileError = null;
+    const preview = this.pdfPreview ??= new PdfPreview();
+    preview.load(resolveAbsolutePath(this.root, this.file), page ?? preview.page, cx, (pageChanged) => {
+      if (pageChanged) this.pictureScrollX = this.pictureScrollY = 0;
+      this.updateCachedTabState();
+    });
   }
 
   /**
@@ -3109,6 +3185,25 @@ export default class FileEditor extends View {
   }
 
   /**
+   * Displays the current PDF page on the picture canvas or shows its load status.
+   * @param {Record<string, string>} t
+   */
+  renderPdfView(t) {
+    const preview = this.pdfPreview;
+    if (preview?.image) return this.renderPictureCanvas(t, { whiteCanvas: true });
+    const message = this.on
+      ? "PDF preview works only for files on this machine."
+      : preview?.error ?? "Loading PDF…";
+    return v_flex()
+      .flex_1()
+      .min_h(0)
+      .p(24)
+      .items_center()
+      .justify_center()
+      .child(div().max_w(620).text_size(12).text_color(t.dim).child(message));
+  }
+
+  /**
    * Renders the picture with a zoom-relative size. With the pane size and the
    * image's own dimensions known, the fit scale is computed so 100% is exactly
    * "fit the pane"; larger levels grow from there and scroll. Until the pane
@@ -3123,7 +3218,8 @@ export default class FileEditor extends View {
     const zoom = normalizeImageZoom(this.imageZoom);
     const percent = imageZoomPercent(zoom);
     const whiteCanvas = options.whiteCanvas === true;
-    const size = this.imageSize;
+    const source = this.isPdf ? this.pdfPreview.image.path : this.imageSrc;
+    const size = this.isPdf ? this.pdfPreview.image.size : this.imageSize;
     const viewport = this.pictureViewport;
     const picId = fileElementId("file-editor-picture", this.fileKey);
 
@@ -3146,7 +3242,7 @@ export default class FileEditor extends View {
             .items_center()
             .justify_center()
             .when(whiteCanvas, (e) => e.bg("#ffffff").rounded(8).border(1).border_color(t.border))
-            .child(image(this.imageSrc).max_w_full().max_h_full())
+            .child(image(source).max_w_full().max_h_full())
         );
       } else {
         // Before the pane has been measured, fit by width using a percentage
@@ -3167,7 +3263,7 @@ export default class FileEditor extends View {
                 .relative()
                 .w_full()
                 .pt(`${Math.round(aspectPadding * 10000) / 10000}%`)
-                .child(image(this.imageSrc).absolute().inset_0().w_full().h_full())
+                .child(image(source).absolute().inset_0().w_full().h_full())
             )
         );
       }
@@ -3189,7 +3285,7 @@ export default class FileEditor extends View {
             .flex_none()
             .p(PICTURE_PADDING)
             .when(whiteCanvas, (e) => e.bg("#ffffff").rounded(8).border(1).border_color(t.border))
-            .child(image(this.imageSrc).w(width).h(height))
+            .child(image(source).w(width).h(height))
         );
     }
 
@@ -3630,7 +3726,7 @@ export default class FileEditor extends View {
    * }} [options]
    */
   openFind(cx, options = {}) {
-    if (this.closed || this.isImage || !this.find || !this.findInput) return;
+    if (this.closed || this.isImage || this.isPdf || !this.find || !this.findInput) return;
     this.gotoLineOpen = false;
     // The native editor's selection counts only while that editor is on screen.
     const selection =
@@ -4095,7 +4191,7 @@ export default class FileEditor extends View {
     }
     const isFindChord = event.keystroke === "cmd-f" || event.keystroke === "ctrl-f";
     if (!isFindChord && !(commandOrControl && !modifiers.shift && key === "f")) return;
-    if (this.find?.open || this.isImage) return;
+    if (this.find?.open || this.isImage || this.isPdf) return;
     cx.stop_propagation();
     this.openFind(cx, { seedSelection: true });
   }
@@ -4365,7 +4461,6 @@ export default class FileEditor extends View {
    * @param {boolean} [triggerNotify=true]
    */
   applyActiveFileSelection(filePath, cx, triggerNotify = true) {
-    const isNewSelection = this.selectedFile !== filePath;
     this.selectedFile = filePath;
 
     const ancestors = getAncestorFolders(filePath);
@@ -6542,7 +6637,6 @@ export default class FileEditor extends View {
   renderRowContextMenu(t) {
     const menu = this.contextMenu;
     if (!menu) return null;
-
     const activeSpace = (spaces() || []).find((s) => s.active);
     const activeTab = (activeSpace?.tabs ?? []).find((t) => t.active);
     const tabPanes = activeTab ? (panes() || []).filter((p) => p.tab === activeTab.id) : [];
@@ -6617,7 +6711,7 @@ export default class FileEditor extends View {
   }
 
   /**
-   * Builds rows of the files tree.
+   * Builds rows of the files tree, including local drop targets in the Explorer.
    *
    * @param {string} prefix
    * @param {number} depth
@@ -6636,7 +6730,6 @@ export default class FileEditor extends View {
       const isSelected = this.selectedFile === path;
       const isHovered = this.hoveredPath === path;
       const isPreview = !entry.dir && this.previewFiles?.has(path);
-
       out.push(
         h_flex()
           .id(`file-${path}`)

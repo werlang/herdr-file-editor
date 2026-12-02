@@ -76,6 +76,7 @@ With the split-group block configured in the [tabs-ref layout](https://github.co
 | **CSV, TSV** | A table with a fixed header and row numbers; the delimiter is detected |
 | **Excel** (`.xlsx`, `.xlsm`) | Every sheet as a table, with dates and percentages. No Excel needed |
 | **SVG** | Drawn sharp at any zoom, on a light canvas so dark icons stay visible |
+| **PDF** | Read-only pages with previous and next controls, a page count, and zoom. Opens local files using PDFKit on macOS or Poppler on Linux and Windows |
 | **Images** | PNG, JPEG, GIF, WebP, BMP, ICO and AVIF, zoomed from 25% to 400% |
 
 Markdown, CSV, TSV and SVG flip between **Preview** and **Code** in one click.
