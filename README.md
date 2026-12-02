@@ -183,3 +183,10 @@ herdr-app check mods/file-editor
 ## Credits
 
 File icons come from [Material Icon Theme](https://github.com/material-extensions/vscode-material-icon-theme). The minimap's colors come from a port of [syntect](https://github.com/trishume/syntect) and its grammars. Their licenses are in [`icons/LICENSE.txt`](mods/file-editor/icons/LICENSE.txt) and [`grammars/LICENSE.txt`](mods/file-editor/grammars/LICENSE.txt).
+
+## License
+
+MIT © 2026 [Pablo Werlang](https://github.com/werlang). See [`LICENSE`](LICENSE).
+
+Bundled third-party assets keep their own licenses; see the credits above and the
+`LICENSE.txt` files next to them.
