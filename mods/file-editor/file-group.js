@@ -129,10 +129,11 @@ export class FileEditorGroup {
     group.selected = tab.id;
   }
 
-  /** Read the editor's current path so renamed files still reuse their tab. */
+  /** Includes pending path changes so a moved file immediately reuses its tab. */
   matches(tab, request) {
     const editor = this.editors.get(tab.id);
-    return tab.on === request.on && tab.folder === request.folder && (editor?.file ?? tab.file) === request.file;
+    const file = editor?.pendingTreeMove ?? editor?.file ?? tab.file;
+    return tab.on === request.on && tab.folder === request.folder && file === request.file;
   }
 
   /** Release a tab only while it has no unsaved text. */
@@ -167,7 +168,8 @@ export class FileEditorGroup {
   publishSelection(group) {
     const tab = group?.tabs.find((candidate) => candidate.id === group.selected);
     if (!tab || tab.terminal) return;
-    const file = this.editors.get(tab.id)?.file ?? tab.file;
+    const editor = this.editors.get(tab.id);
+    const file = editor?.pendingTreeMove ?? editor?.file ?? tab.file;
     setShared("file-editor.activeFile", { root: tab.folder, file });
   }
 

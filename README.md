@@ -46,6 +46,8 @@ herdr-app do pane.split --direction right --mod file-editor
 - **Always shows where you are.** The open file is selected, and its folders unfold to reveal it.
 - **Preview tabs, as in VS Code.** One click peeks in a temporary tab; a double click or an edit keeps it. Your tab bar stays short.
 - **Right-click to act.** Open, place in an empty pane, copy path, rename or delete (it asks first).
+- **Drag to copy or move.** Drop files from Finder to copy them into a local workspace, or drag entries within the Explorer to move them. A folder row is the destination, a file row uses its parent, and blank space uses the workspace root. Existing items keep their names and contents.
+- **See the drop destination.** An accent outline marks the destination folder or the tree when the destination is the workspace root.
 
 ### A separate file tab group
 

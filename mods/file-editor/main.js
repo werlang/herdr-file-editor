@@ -16,6 +16,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { FileEditorGroup, openInFileGroup } from "./file-group.js";
 import { PdfPreview } from "./pdf-preview.js";
+import { fileDropCommand, pathIsWithin, treeMoveDestination } from "./file-drop.js";
 import { v_flex, h_flex, Editor, EditorState, Input, InputState, Scrollbar } from "gpui-base";
 import { readFile as readBinaryFile } from "fs/promises";
 import {
@@ -175,6 +176,8 @@ const MARKDOWN_RENDER_CHARS = 20_000;
 /** Files whose colors the user chose by hand: true for on, false for off. */
 const colorChoices = new Map();
 const dirtyFileKeys = new Set();
+const liveFileEditors = new Set();
+const movingTreeEntries = new Set();
 
 /** Max number of file editor instances to retain in the LRU cache. */
 const MAX_CACHED_FILE_STATES = 15;
@@ -267,6 +270,8 @@ function savePersistedTabState(fileKey, state) {
 /** Max entries displayed per directory and total tree bounds. */
 const PER_FOLDER = 500;
 const TOTAL = 5000;
+// GPUI 0.1.18 projects Finder drag updates as pressed mouse moves without an exit callback.
+const FILE_DROP_HOVER_TIMEOUT_MS = 1500;
 
 /** Height of the file tab's header toolbar, in pixels. */
 const HEADER_HEIGHT = 38;
@@ -575,6 +580,7 @@ export default class FileEditor extends View {
     }
     this.closed = true;
     this.pdfPreview?.close();
+    liveFileEditors.delete(this);
     this.watched = null;
     this.watchToken = null;
     this.hoveredPath = null;
@@ -649,6 +655,7 @@ export default class FileEditor extends View {
   releaseGroupEditor() {
     this.closed = true;
     this.pdfPreview?.close();
+    liveFileEditors.delete(this);
     this.watchToken = null;
     const pendingFind = shared("file-editor.groupFind") ?? {};
     if (pendingFind[this.groupTab]) {
@@ -673,6 +680,7 @@ export default class FileEditor extends View {
     this.root = root;
     this.on = typeof p.on === "string" ? p.on : null;
     this.fileKey = toFileKey(this.root, this.file);
+    liveFileEditors.add(this);
 
     // Look up cached state (in-memory LRU or sessionStorage) to restore where the user was
     const cached = this.groupTab ? null : fileTabStates.get(this.fileKey) || loadPersistedTabState(this.fileKey);
@@ -1055,18 +1063,19 @@ export default class FileEditor extends View {
 
     let changed = false;
 
-    // React to file renames performed from the file browser
+    // Moves are queued per editor because hidden views may miss shared updates.
     const renamed = shared("file-editor.renamedFile");
-    if (
+    const matchesRename =
       renamed &&
       renamed.timestamp &&
       renamed.timestamp !== this.lastRenamedTimestamp &&
       renamed.root === this.root &&
-      renamed.oldPath === this.file
-    ) {
-      this.lastRenamedTimestamp = renamed.timestamp;
+      renamed.oldPath === this.file;
+    if (this.pendingTreeMove || matchesRename) {
+      if (matchesRename) this.lastRenamedTimestamp = renamed.timestamp;
       const previousKind = this.spreadsheetKind;
-      this.file = renamed.newPath;
+      this.file = this.pendingTreeMove || renamed.newPath;
+      this.pendingTreeMove = null;
       this.refreshFileKindFlags();
       if (previousKind !== this.spreadsheetKind) {
         this.spreadsheet = null;
@@ -1227,7 +1236,7 @@ export default class FileEditor extends View {
     cx.spawn(async (cx) => {
       try {
         const text = await readTextFile(fullPath, { on });
-        if (this.closed) return;
+        if (this.closed || file !== this.file || this.pendingTreeMove) return;
         const { error, text: preparedText, lineCount, isBinary, isTruncated } = prepareFileText(text);
 
         const hadUnsavedEdits = this.dirty;
@@ -1286,7 +1295,7 @@ export default class FileEditor extends View {
           this.updateCachedTabState();
         }
       } catch {
-        if (this.closed) return;
+        if (this.closed || file !== this.file || this.pendingTreeMove) return;
         this.fileError = "Cannot preview this file (binary, too large, or unreadable)";
         this.rawText = null;
         this.preparedText = null;
@@ -1661,7 +1670,14 @@ export default class FileEditor extends View {
    * @param {import("gpui-kit").ViewContext} cx
    */
   saveFile(cx) {
+    if (this.pendingTreeMove) this.syncTabConfig(cx);
     if (this.closed || this.saving || this.isReadonly() || !this.file) return;
+    for (const move of movingTreeEntries) {
+      if (move.cwd === this.root && move.on === this.on && pathIsWithin(this.file, move.source)) {
+        notify({ title: "File is being moved", body: "Save again after the move finishes.", level: "warning" });
+        return;
+      }
+    }
 
     const textToSave = this.code ? this.code.value() : (this.preparedText ?? "");
     const root = this.root;
@@ -2547,8 +2563,9 @@ export default class FileEditor extends View {
       this.loadSvgImage(cx);
       return;
     }
-    const src = this.root ? `${this.root}/${this.file}` : this.file;
-    const ext = splitPathInfo(this.file).ext;
+    const file = this.file;
+    const src = this.root ? `${this.root}/${file}` : file;
+    const ext = splitPathInfo(file).ext;
     const safe = src.replace(/[^A-Za-z0-9._-]+/g, "_").slice(-120);
     const rel = `cache/file-editor/${safe}-${Date.now()}.${ext}`;
     const home = appHome();
@@ -2560,7 +2577,7 @@ export default class FileEditor extends View {
         exec("sh", ["-c", script, "copy", `${home}/cache/file-editor`, safe, `${home}/${rel}`, src]).catch(() => null),
         readBinaryFile(src).catch(() => null),
       ]);
-      if (this.closed) return;
+      if (this.closed || file !== this.file || this.pendingTreeMove) return;
       this.imageLoading = false;
       if (r?.code === 0) {
         this.imageSize = bytes ? imageHeaderSize(bytes) : null;
@@ -2641,7 +2658,8 @@ export default class FileEditor extends View {
     }
 
     this.loading = true;
-    const fullPath = this.root ? `${this.root}/${this.file}` : this.file;
+    const file = this.file;
+    const fullPath = this.root ? `${this.root}/${file}` : file;
     this.code?.release();
     this.code = null;
     this.editorInputs = null;
@@ -2650,7 +2668,7 @@ export default class FileEditor extends View {
     cx.spawn(async (cx) => {
       try {
         const bytes = await readSpreadsheetBytes(fullPath);
-        if (this.closed) return;
+        if (this.closed || file !== this.file || this.pendingTreeMove) return;
         const parsed = parseXlsxWorkbook(bytes);
         const previousName = this.spreadsheet?.sheets?.[this.activeSheet]?.name;
         const preserved = previousName
@@ -2670,7 +2688,7 @@ export default class FileEditor extends View {
         this.dirty = false;
         this.updateCachedTabState({ spreadsheet: parsed, activeSheet: this.activeSheet });
       } catch (error) {
-        if (this.closed) return;
+        if (this.closed || file !== this.file || this.pendingTreeMove) return;
         this.spreadsheet = null;
         this.rawText = null;
         this.preparedText = null;
@@ -4294,6 +4312,8 @@ export default class FileEditor extends View {
     this.marks = {};
     this.selectedFile = null;
     this.hoveredPath = null;
+    this.treeDrag = null;
+    this.dropTarget = null;
     this.previewFiles = new Set();
     this.pendingFileOpen = null;
     this.contextMenu = null;
@@ -4690,6 +4710,9 @@ export default class FileEditor extends View {
       this.marks = {};
       this.selectedFile = saved?.selectedFile ?? null;
       this.hoveredPath = null;
+      this.treeDrag = null;
+      this.treePressed = false;
+      this.dropTarget = null;
       this.contextMenu = null;
       this.closeModals();
       this.watched = null;
@@ -5087,6 +5110,7 @@ export default class FileEditor extends View {
     const target = this.pendingContextTarget;
     this.pendingContextTarget = null;
     if (!target) return;
+    this.clearDropTarget(cx);
 
     const { x, y } = resolveFilesMenuPosition({
       event,
@@ -5369,6 +5393,11 @@ export default class FileEditor extends View {
    * @param {import("gpui-kit").ViewContext} cx
    */
   handleFilesKeyDown(event, cx) {
+    if (event.key === "escape" && (this.treeDrag || this.dropTarget)) {
+      this.treeDrag = null;
+      this.clearDropTarget(cx);
+      return;
+    }
     if (this.renameDialog) {
       if (event.key === "escape") {
         cx.stop_propagation();
@@ -5458,6 +5487,7 @@ export default class FileEditor extends View {
   toggleSection(name, cx) {
     if (!this.sections || (name !== "explorer" && name !== "search")) return;
     this.sections[name] = !this.sections[name];
+    if (name === "explorer" && !this.sections.explorer) this.clearDropTarget(cx);
     setShared("file-editor.sections", { ...this.sections });
     cx.notify();
   }
@@ -6710,6 +6740,204 @@ export default class FileEditor extends View {
       );
   }
 
+  /** Tracks native drag movement before hovered rows receive the same event. */
+  trackTreeDrag(event, cx) {
+    this.dropMoveClaimed = false;
+    const { local_position: position, bounds } = event;
+    const inside = bounds && position && position.x >= 0 && position.y >= 0 &&
+      position.x < bounds.width && position.y < bounds.height;
+    const drag = this.treeDrag;
+    if (event.pressed_button !== "left") {
+      this.treeDrag = null;
+      this.treePressed = false;
+      this.clearDropTarget(cx);
+      return;
+    }
+    if (!inside) this.clearDropTarget(cx);
+    if (drag) drag.active ||= Math.hypot(event.position.x - drag.position.x, event.position.y - drag.position.y) > 2;
+  }
+
+  /** Clears the highlighted destination when a drag ends or leaves the tree. */
+  clearDropTarget(cx) {
+    if (!this.dropTarget) return;
+    this.dropTarget = null;
+    cx.notify();
+  }
+
+  /** Highlights the same directory that would receive a drop at the pointer. */
+  showDropTarget(folder, event, cx) {
+    if (this.dropMoveClaimed) return;
+    this.dropMoveClaimed = true;
+    const drag = this.treeDrag;
+    const eligible = event.pressed_button === "left" && !this.actionPending &&
+      (drag ? drag.active && treeMoveDestination(drag.path, folder) : !this.treePressed && !this.on);
+    if (!eligible) {
+      this.clearDropTarget(cx);
+      return;
+    }
+    const changed = this.dropTarget?.folder !== folder;
+    if (changed) this.dropTarget = { folder, lastSeen: 0 };
+    this.dropTarget.lastSeen = Date.now();
+    if (changed) cx.notify();
+    if (drag || this.dropHoverTimer) return;
+
+    // External drags can leave the whole window without a script-visible release.
+    const expire = (timerCx) => {
+      this.dropHoverTimer = null;
+      if (!this.dropTarget || this.treeDrag?.active) return;
+      const remaining = FILE_DROP_HOVER_TIMEOUT_MS - (Date.now() - this.dropTarget.lastSeen);
+      if (remaining <= 0) this.clearDropTarget(timerCx);
+      else this.dropHoverTimer = timerCx.timer.after(remaining, expire);
+    };
+    this.dropHoverTimer = cx.timer.after(FILE_DROP_HOVER_TIMEOUT_MS, expire);
+  }
+
+  /** Gives the hovered row first chance to consume the release in the bubble phase. */
+  clearTreeDragAfterRelease(cx) {
+    this.treePressed = false;
+    this.clearDropTarget(cx);
+    const drag = this.treeDrag;
+    if (drag) cx.timer.after(0, () => {
+      if (this.treeDrag === drag) this.treeDrag = null;
+    });
+  }
+
+  /** Drops an Explorer row without interfering with native drops over terminals. */
+  dropTreeEntry(folder, cx) {
+    const drag = this.treeDrag;
+    if (!drag?.active) return;
+    this.treeDrag = null;
+    cx.stop_propagation();
+    if (!this.current(drag.context)) return;
+    const destination = treeMoveDestination(drag.path, folder);
+    if (destination) this.transferDroppedEntries(folder, [], { ...drag, destination }, cx);
+  }
+
+  /** Claims a native OS drop at the row, before the tree's root fallback. */
+  dropExternalPaths(paths, folder, cx) {
+    cx.stop_propagation();
+    const windows = window()?.platform === "windows";
+    const absolute = windows ? /^(?:[a-z]:[\\/]|[\\/]{2})/i : /^\//;
+    const sources = [...new Set(paths.filter((path) => absolute.test(path) && !path.includes("\0")))];
+    if (sources.length) this.transferDroppedEntries(folder, sources, null, cx);
+  }
+
+  /** Updates open, cached, and selected editor paths after a successful tree move. */
+  retargetMovedEntry(context, { path: source, destination, isDir }) {
+    const { cwd: root, on } = context;
+    const remap = (path) => pathIsWithin(path, source) ? destination + path.slice(source.length) : path;
+    for (const editor of liveFileEditors) {
+      if (editor.root !== root || editor.on !== on) continue;
+      const path = editor.pendingTreeMove ?? editor.file;
+      const next = remap(path);
+      if (next !== path) editor.pendingTreeMove = next;
+    }
+
+    const active = shared("file-editor.activeFile");
+    if (active?.root === root && active.file && pathIsWithin(active.file, source)) {
+      setShared("file-editor.activeFile", { ...active, file: remap(active.file) });
+    }
+    const openTabs = shared("file-editor.openTabs") ?? {};
+    let tabsMoved = false;
+    for (const [key, entry] of Object.entries(openTabs)) {
+      if (!entry?.file || key !== toFileKey(root, entry.file) || !pathIsWithin(entry.file, source)) continue;
+      const file = remap(entry.file);
+      const tabName = isTabMatchingFile(entry.tabName, file, root) ? entry.tabName : file;
+      delete openTabs[key];
+      openTabs[toFileKey(root, file)] = { ...entry, file, tabName };
+      if (entry.tabId && tabName !== entry.tabName) {
+        try {
+          run("tab.rename", { id: entry.tabId, name: tabName });
+        } catch {}
+      }
+      tabsMoved = true;
+    }
+    if (tabsMoved) setShared("file-editor.openTabs", openTabs);
+    remapRenamedFileStates(fileTabStates, source, destination, root);
+    const oldKey = toFileKey(root, source);
+    const newKey = toFileKey(root, destination);
+    for (const key of dirtyFileKeys) {
+      if (!pathIsWithin(key, oldKey)) continue;
+      dirtyFileKeys.delete(key);
+      dirtyFileKeys.add(newKey + key.slice(oldKey.length));
+    }
+
+    if (!this.current(context)) return;
+    if (this.selectedFile) this.selectedFile = remap(this.selectedFile);
+    if (isDir) {
+      this.folders = remapRenamedFolderSet(this.folders, source, destination);
+      this.entries = remapRenamedFolderEntries(this.entries, source, destination);
+    }
+  }
+
+  /** Runs a copy batch or one tree move against the workspace captured at drop time. */
+  transferDroppedEntries(folder, sources, move, cx) {
+    const context = this.context;
+    if (!context?.cwd || !this.current(context) || this.actionPending) return;
+    const { cwd, on } = context;
+    if (on && !move) {
+      notify({ title: "Can't copy files into a remote workspace", level: "warning" });
+      return;
+    }
+    if (move && [...liveFileEditors].some((editor) =>
+      editor.root === cwd && editor.on === on && editor.saving &&
+      pathIsWithin(editor.pendingTreeMove ?? editor.file, move.path)
+    )) {
+      notify({ title: "Wait for the file to finish saving before moving it", level: "warning" });
+      return;
+    }
+
+    const operation = move ? "move" : "copy";
+    const fullPath = (path) => path ? `${cwd.replace(/\/+$/, "")}/${path}` : cwd;
+    const target = fullPath(folder);
+    const items = move ? [fullPath(move.path)] : sources;
+    const platform = on ? null : window()?.platform;
+    const moving = move && { cwd, on, source: move.path };
+    if (moving) movingTreeEntries.add(moving);
+    this.actionPending = true;
+    cx.spawn(async (cx) => {
+      const failures = [];
+      let transferred = 0;
+      try {
+        for (const source of items) {
+          try {
+            const runTransfer = (system) => {
+              const [command, args] = fileDropCommand(operation, source, target, system);
+              return exec(command, args, { on, timeout: 600_000 });
+            };
+            const result = await runTransfer(platform).catch((error) => {
+              if (on && String(error).includes("cannot start sh: program not found")) return runTransfer("windows");
+              throw error;
+            });
+            if (result.code !== 0) throw new Error(result.stderr?.trim() || "File transfer failed");
+            transferred++;
+            if (move) this.retargetMovedEntry(context, move);
+          } catch (error) {
+            const name = platform === "windows" ? splitPathInfo(source).base : source.slice(source.lastIndexOf("/") + 1);
+            failures.push(`${name}: ${error?.message || String(error)}`);
+          }
+        }
+        const title = transferred
+          ? `${move ? "Moved" : "Copied"} ${transferred} ${transferred === 1 ? "item" : "items"}`
+          : `Could not ${operation} items`;
+        notify({
+          title,
+          body: failures.length ? `${failures.length} skipped. ${failures[0]}` : target,
+          level: failures.length ? "warning" : "success",
+        });
+      } finally {
+        this.actionPending = false;
+        if (moving) movingTreeEntries.delete(moving);
+        if (!this.closed && this.current(context)) {
+          if (transferred && folder) this.folders.add(folder);
+          this.refresh(cx);
+          if (transferred && this.search.query.trim()) this.scheduleSearch(cx);
+          cx.notify();
+        }
+      }
+    });
+  }
+
   /**
    * Builds rows of the files tree, including local drop targets in the Explorer.
    *
@@ -6717,9 +6945,10 @@ export default class FileEditor extends View {
    * @param {number} depth
    * @param {Array<import("gpui-kit").Element>} out
    * @param {Record<string, string>} t
+   * @param {boolean} acceptsDrops - Whether this is the workspace Explorer.
    * @returns {Array<import("gpui-kit").Element>}
    */
-  rows(prefix, depth, out, t) {
+  rows(prefix, depth, out, t, acceptsDrops) {
     if (out.length >= TOTAL || depth > 40) return out;
     for (const entry of this.entries.get(prefix) ?? []) {
       if (out.length >= TOTAL) break;
@@ -6730,10 +6959,20 @@ export default class FileEditor extends View {
       const isSelected = this.selectedFile === path;
       const isHovered = this.hoveredPath === path;
       const isPreview = !entry.dir && this.previewFiles?.has(path);
+      const dropFolder = entry.dir ? path : prefix;
+      const isDropTarget = entry.dir && this.dropTarget?.folder === path;
+
       out.push(
         h_flex()
           .id(`file-${path}`)
           .when(Boolean(absPath), (el) => el.drag_paths([absPath], this.on ? { on: this.on } : undefined))
+          .when(acceptsDrops, (el) => el
+            .on_mouse_down("left", (event) => {
+              this.treeDrag = { path, isDir: entry.dir, position: event.position, context: this.context, active: false };
+            })
+            .on_mouse_move((event, cx) => this.showDropTarget(dropFolder, event, cx))
+            .on_mouse_up("left", (_event, cx) => this.dropTreeEntry(dropFolder, cx))
+            .on_drop((event, cx) => this.dropExternalPaths(event.paths, dropFolder, cx)))
           .h(28)
           .flex_none()
           .pl(8 + depth * 18)
@@ -6746,6 +6985,7 @@ export default class FileEditor extends View {
           .on_mouse_down("right", () => this.rememberRowContextTarget(entry, path))
           .when(isSelected, (el) => el.bg(t.selected))
           .hover((s) => s.bg(isSelected ? t.selected : t.hover))
+          .when(isDropTarget, (el) => el.border_1().border_color(t.accent).bg(t.hover))
           .on_hover((hovered, cx) => {
             if (hovered) {
               this.hoveredPath = path;
@@ -6807,7 +7047,7 @@ export default class FileEditor extends View {
             )
           )
       );
-      if (entry.dir && open) this.rows(path, depth + 1, out, t);
+      if (entry.dir && open) this.rows(path, depth + 1, out, t, acceptsDrops);
     }
     return out;
   }
@@ -6897,10 +7137,18 @@ export default class FileEditor extends View {
             .min_h(0)
             .overflow_y_scrollbar()
             .p(6)
+            .when(this.dropTarget?.folder === "", (el) => el.rounded(7).border_1().border_color(t.accent))
+            .when(!picker && Boolean(this.root), (el) => el
+              .on_window_mouse_move((event, cx) => this.trackTreeDrag(event, cx))
+              .on_window_mouse_up("left", (_event, cx) => this.clearTreeDragAfterRelease(cx))
+              .on_mouse_move((event, cx) => this.showDropTarget("", event, cx))
+              .on_mouse_up("left", (_event, cx) => this.dropTreeEntry("", cx))
+              .on_drop((event, cx) => this.dropExternalPaths(event.paths, "", cx)))
             .on_mouse_down("left", (_event, _cx) => {
+              this.treePressed = true;
               this.filesFocusHandle?.focus();
             })
-            .children(this.rows("", 0, [], t))
+            .children(this.rows("", 0, [], t, !picker && Boolean(this.root)))
             .when(Boolean(this.error) || !this.entries.get("")?.length, (el) =>
               el.child(
                 div()

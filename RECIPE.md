@@ -39,6 +39,8 @@ Inside any Herdr sidebar, split pane, or dedicated tab:
   - Resolves workspace root from `props().folder` or `props().cwd`, pinned active space location, focused terminal cwd (only when focused in the active space), or space folder fallback.
   - Checks location changes every 250ms in memory, so switching active spaces updates the file tree immediately.
   - Clicking a directory expands or collapses its contents.
+  - Dropping files from Finder into the local Explorer copies them. Dragging an Explorer entry elsewhere in the tree moves it. Drop onto a folder, onto a file to use its parent, or onto empty space for the workspace root. A name collision skips that item.
+  - An accent outline shows the destination folder or workspace root during the drag.
   - **Clicking a file never opens the raw file inline inside the panel**. It calls `openFileTab(path)` to open or focus the file in its own Herdr tab.
   - Single-click opens a temporary preview tab (italic and dimmed); double-click the file (or, with `tabs-ref`, its tab) promotes it to permanent. Opening another preview replaces the previous temporary tab, while editing, pinning, or splitting the tab promotes it first so unsaved work survives.
   - Right-clicking a row opens a context menu with `Open file` (files) and `Copy path`; it is clamped to the panel and dismissed by any outside press.
