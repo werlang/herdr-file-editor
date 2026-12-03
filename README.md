@@ -75,7 +75,7 @@ With the split-group block configured in the [tabs-ref layout](https://github.co
 
 | File | What you see |
 | --- | --- |
-| **Markdown** | GitHub-style headings, tables, code blocks and task lists in a readable column |
+| **Markdown** | GitHub-style headings, tables, code blocks, task lists and Mermaid diagrams |
 | **CSV, TSV** | A table with a fixed header and row numbers; the delimiter is detected |
 | **Excel** (`.xlsx`, `.xlsm`) | Every sheet as a table, with dates and percentages. No Excel needed |
 | **SVG** | Drawn sharp at any zoom, on a light canvas so dark icons stay visible |
@@ -83,6 +83,8 @@ With the split-group block configured in the [tabs-ref layout](https://github.co
 | **Images** | PNG, JPEG, GIF, WebP, BMP, ICO and AVIF, zoomed from 25% to 400% |
 
 Markdown, CSV, TSV and SVG flip between **Preview** and **Code** in one click.
+
+Mermaid fences render offline in Preview with the current theme. The bundled renderer supports flowcharts, sequence, state, class, ER and XY charts. When a diagram can't be drawn, Preview shows its source with a message. Use **Code** to see the full source of a large diagram.
 
 ### On other machines too
 
@@ -149,7 +151,7 @@ Regex replacements take `$1` to `$99`, `$0` or `$&` for the whole match, `$$`, `
 
 ## What it runs on your computer
 
-The mod makes no web requests. It runs `git` for file status, `rg` or `grep` for search, and `sh` (PowerShell on Windows) for file work such as image previews, renames and deletes. In a space on another machine these run there, through Herdr. Files change only when you save, replace, rename or delete. Preview copies of pictures go in Herdr's own cache folder and are removed when the tab closes.
+The mod makes no web requests. It runs `git` for file status, `rg` or `grep` for search, and `sh` (PowerShell on Windows) for file work such as image previews, renames and deletes. In a space on another machine these run there, through Herdr. Workspace files change only when you save, replace, rename or delete. Picture preview copies are removed when the tab closes. Mermaid drawings are cached locally for reuse across tabs and sessions.
 
 You need the Herdr app and git. [ripgrep](https://github.com/BurntSushi/ripgrep) is optional; it makes search faster and respects `.gitignore`.
 
@@ -164,6 +166,7 @@ None of these are required.
 ## Limits
 
 - Files over 400,000 characters open cut short and read-only. Spreadsheets show up to 2,000 rows and 100 columns. Workbooks are read-only, and very large ones (about 6 MB and up) and legacy `.xls` files can't be previewed.
+- Mermaid previews accept fences up to 250 lines and 20,000 characters, with SVG output up to 1 MiB. The bundled renderer supports a subset of Mermaid syntax and can omit unsupported constructs within a supported diagram.
 - Native colors start off in large files (about 25,000 characters of JavaScript, more or less in other languages), because Herdr recolors the whole file on every keystroke. Until the **Colors** button turns them on, at the cost of slower typing, the visible lines are still colored over the editor and the minimap stays colored. Without native colors there is no folding.
 - TypeScript and JSX are colored as JavaScript, SCSS and Less as CSS, TOML as YAML. Swift, Kotlin, Dockerfile and CMake are plain text.
 - Search stops at 2,000 matches or 200 files. Replace in files skips files of 1 MiB or more and files that aren't valid UTF-8.
@@ -180,9 +183,13 @@ herdr-app check mods/file-editor
 
 `AGENTS.md` explains how it works inside, and `RECIPE.md` is the brief to build it from scratch.
 
+Run `vendor/beautiful-mermaid/build.sh` with Node and npm to rebuild the bundled Mermaid renderer and its license notices.
+
 ## Credits
 
 File icons come from [Material Icon Theme](https://github.com/material-extensions/vscode-material-icon-theme). The minimap's colors come from a port of [syntect](https://github.com/trishume/syntect) and its grammars. Their licenses are in [`icons/LICENSE.txt`](mods/file-editor/icons/LICENSE.txt) and [`grammars/LICENSE.txt`](mods/file-editor/grammars/LICENSE.txt).
+
+MrRomo contributed the Mermaid renderer integration in [PR #2](https://github.com/werlang/herdr-file-editor/pull/2). The bundle uses [beautiful-mermaid](https://github.com/lukilabs/beautiful-mermaid), elkjs and entities. See the [bundled license notices](mods/file-editor/vendor/beautiful-mermaid.LICENSES.txt).
 
 ## License
 

@@ -26,7 +26,7 @@ Inside any Herdr sidebar, split pane, or dedicated tab:
   - **Copy Button**: One-click clipboard copy button (`copy.svg`) with an instant toast notification.
   - **Refresh Button**: One-click reload button (`refresh.svg`) that re-reads file content from disk.
   - **Code View**: Interactive editor with line numbers, code folding, theme-matched syntax highlighting, user font settings, and in-place editing.
-  - **Markdown Preview**: GitHub-style rendering (headings with rules, code boxes, bordered tables, quote bars, task lists) in a centered, readable 880px max-width column.
+  - **Markdown Preview**: GitHub-style rendering (headings with rules, code boxes, bordered tables, quote bars, task lists and Mermaid diagrams) in a centered, readable 880px max-width column.
   - **SVG Preview**: `prepareSvgPreview` writes an enlarged copy to `cache/file-editor/` so the host rasterizes small icon view boxes crisply, and the preview is drawn on a light canvas so black `currentColor` fallbacks remain visible.
   - **PDF Preview**: Local PDF files open read-only with a page counter, previous and next buttons, and the same zoom controls as images. macOS uses PDFKit. Linux and Windows require Poppler's `pdfinfo` and `pdftoppm` on PATH.
   - **Edge State Banners**: Friendly centered messages for deleted/missing files (`"This file is no longer available"`), binary files (`"Binary file · no text preview"`), or files truncated past 400,000 characters.
@@ -92,6 +92,7 @@ Inside any Herdr sidebar, split pane, or dedicated tab:
 - Keep the mod name `file-editor` stable because assets are loaded from `mods/file-editor/*.svg`.
 - Native highlighting reparses the whole file on every edit. Leave `language` empty for large files, and build the editor in a task turn of its own: a turn over 500 ms (a render over 50 ms) is aborted halfway. With an empty `language`, draw the visible rows from the syntax document instead (`editor-overlay.js`); soft-wrapped or folded rows fall back to plain text.
 - A Markdown preview must parse once and draw only the blocks on screen.
+- Keep Mermaid fences intact, and draw them one at a time from the visible Markdown pieces. Fit diagrams to the available column width, including quote and list indents. Show the source while a drawing is pending and show a message if it cannot be drawn.
 - `EditorState.new` must never be called inside `render()`. Always instantiate in `loadFile` or event handlers and release previous instances via `this.code?.release()`.
 - `EditorState` can read and set a selection but has no scroll API. Find must never replace, recreate or `set_value` the editor just because the widget opens or closes. Select through `EditorOverlay.select`, and call `textReplaced()` after `set_value`, or the boxes drift. Replace All owns the dirty flag and an undo snapshot because `set_value` may reset native undo.
 - Files-pane replace must never write a file open in an editor tab with unsaved edits. The check combines `shared("file-editor.openTabs")` with `dirtyFileKeys` (kept outside the bounded LRU cache); stale cached edits from a closed tab must not block a write.
