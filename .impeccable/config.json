@@ -1,0 +1,17 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "overused-font",
+        "value": "inter",
+        "files": [
+          "test/mermaid-svg.test.js"
+        ],
+        "createdAt": "2026-12-03T02:13:27.594Z",
+        "reason": "Agent: this SVG fixture reproduces beautiful-mermaid output to test removal of the generated Google Fonts import and rewriting of the font-family declaration."
+      }
+    ]
+  }
+}
