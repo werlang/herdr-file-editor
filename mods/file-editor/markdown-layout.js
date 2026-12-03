@@ -4,6 +4,7 @@
  */
 
 import { estimateBlockHeight, parseMarkdownBlocks } from "./file-logic.js";
+import { isMermaidLang } from "./mermaid-svg.js";
 
 export const MARKDOWN_PADDING_X = 32;
 export const MARKDOWN_PADDING_TOP = 24;
@@ -13,7 +14,7 @@ const LIST_GAP = 4;
 const TABLE_ROWS = 12;
 const CODE_LINES = 60;
 
-/** Top-level blocks, with long lists, tables and code cut into pieces. */
+/** Splits long lists, tables and ordinary code while keeping Mermaid fences intact. */
 export function splitMarkdownBlocks(blocks) {
   const pieces = [];
   for (const block of blocks) {
@@ -28,7 +29,7 @@ export function splitMarkdownBlocks(blocks) {
         const part = { first: i === 0, last: i + TABLE_ROWS >= block.rows.length };
         pieces.push({ gap: i ? 0 : gap, block: { ...block, rows, part } });
       }
-    } else if (block.type === "code" && block.text.length > CODE_LINES && block.text.split("\n").length > CODE_LINES) {
+    } else if (block.type === "code" && !isMermaidLang(block.lang) && block.text.length > CODE_LINES && block.text.split("\n").length > CODE_LINES) {
       const lines = block.text.split("\n");
       for (let i = 0; i < lines.length; i += CODE_LINES) {
         const part = { first: i === 0, last: i + CODE_LINES >= lines.length };

@@ -4,6 +4,8 @@
  * can be tested directly in Node.js test runners.
  */
 
+import { isMermaidLang, mermaidSourcePreview } from "./mermaid-svg.js";
+
 /**
  * Splits a file path into its base filename, parent directory, and extension.
  * Normalizes backslashes to forward slashes.
@@ -739,7 +741,8 @@ function parseBlocks(lines) {
 }
 
 /**
- * Estimates the rendered pixel height of a single Markdown block.
+ * Estimates the rendered pixel height, using the source excerpt for Mermaid
+ * until the visible piece reports its measured size.
  *
  * @param {MarkdownBlock} block
  * @param {number} width - Available content width for text wrapping.
@@ -769,7 +772,8 @@ export function estimateBlockHeight(block, width) {
       return lines * 26; // line_height: 24px + inter-paragraph spacing margin
     }
     case "code": {
-      const lines = (block.text || "").split("\n").length;
+      const text = block.text || "";
+      const lines = (isMermaidLang(block.lang) ? mermaidSourcePreview(text) : text).split("\n").length;
       return lines * 22 + 36; // line_height 20px + p(16) top/bottom
     }
     case "hr":

@@ -39,6 +39,17 @@ test("splitting keeps all items, rows, lines and numbering", () => {
   assert.equal(of("code").at(-1).part.last, true);
 });
 
+test("a Mermaid diagram stays in one piece even past the code line limit", () => {
+  const layout = new MarkdownLayout();
+  const diagram = ["sequenceDiagram", ...Array.from({ length: 63 }, (_, i) => `U->>S: Request ${i}`)].join("\n");
+  layout.setSource(`\`\`\`Mermaid\n${diagram}\n\`\`\`\n\nAfter the diagram.\n`);
+  assert.deepEqual(layout.pieces.map(({ block }) => block.type), ["code", "paragraph"]);
+  assert.equal(layout.pieces[0].block.text, diagram);
+  const topOfParagraph = layout.layout()[1];
+  const shift = layout.measure(0, 300, topOfParagraph);
+  assert.equal(layout.layout()[1], topOfParagraph + shift);
+});
+
 test("measuring above the screen moves the scroll with it", () => {
   const layout = new MarkdownLayout();
   layout.setWidth(800);

@@ -155,6 +155,8 @@ import { highlightPolicy } from "./highlight-cost.js";
 import { mergeSyntaxRanges } from "./syntax-overlay-logic.js";
 import { MARKDOWN_MAX_WIDTH, MARKDOWN_PADDING_X, MarkdownLayout } from "./markdown-layout.js";
 import { renderMarkdownPiece } from "./markdown-view.js";
+import { MermaidDiagrams } from "./mermaid.js";
+import { mermaidColors } from "./mermaid-svg.js";
 import { editorPosition, planCommentToggle, planLineEdit } from "./editor-shortcuts.js";
 import {
   parseDelimitedText,
@@ -581,6 +583,7 @@ export default class FileEditor extends View {
     }
     this.closed = true;
     this.pdfPreview?.close();
+    this.mermaid?.close();
     liveFileEditors.delete(this);
     this.watched = null;
     this.watchToken = null;
@@ -2520,7 +2523,7 @@ export default class FileEditor extends View {
                     ? this.renderSpreadsheetView(t)
                     : !isCodeView
                       ? isMarkdown
-                        ? this.renderMarkdownView(t)
+                        ? this.renderMarkdownView(t, cx)
                         : isSvg
                           ? this.renderSvgView(t)
                           : this.renderSpreadsheetView(t)
@@ -3330,12 +3333,13 @@ export default class FileEditor extends View {
   }
 
   /**
-   * Renders the part of the Markdown preview that is on screen.
+   * Renders the visible pieces and schedules any Mermaid drawings they need.
    *
    * @param {Record<string, string>} t
+   * @param {import("gpui-kit").ViewContext} cx
    * @returns {import("gpui-kit").Element}
    */
-  renderMarkdownView(t) {
+  renderMarkdownView(t, cx) {
     const codeFont = settings()?.font_family ?? null;
     const mdId = fileElementId("file-editor-markdown", this.fileKey);
     const layout = this.markdown;
@@ -3350,7 +3354,16 @@ export default class FileEditor extends View {
     const scrollY = Math.max(0, Math.min(maxScroll, this.mdScrollY || 0));
     if (this.preparedText && loaded) this.mdScrollY = scrollY;
 
-    const ctx = { t, codeFont, idPrefix: `md-${mdId}` };
+    const mermaid = this.mermaid ??= new MermaidDiagrams();
+    const colors = mermaidColors(t);
+    mermaid.beginFrame();
+    const ctx = {
+      t,
+      codeFont,
+      idPrefix: `md-${mdId}`,
+      width: Math.min(MARKDOWN_MAX_WIDTH, Math.max(1, viewportWidth - 2 * MARKDOWN_PADDING_X)),
+      diagram: (source) => mermaid.get(source, colors),
+    };
     const tops = layout.layout();
     const [first, last] = layout.range(scrollY, viewportHeight);
     const pieces = [];
@@ -3377,6 +3390,7 @@ export default class FileEditor extends View {
           )
       );
     }
+    if (loaded) mermaid.pump(cx);
 
     return div()
       .id(`${mdId}-pane`)

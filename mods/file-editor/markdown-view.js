@@ -5,8 +5,9 @@
  * TextView.markdown, which does handle them.
  */
 
-import { div } from "gpui-kit";
+import { div, image } from "gpui-kit";
 import { v_flex, h_flex, TextView } from "gpui-base";
+import { isMermaidLang, mermaidDisplaySize, mermaidSourcePreview } from "./mermaid-svg.js";
 
 /** Font sizes for h1..h6, following GitHub's 2em/1.5em/1.25em/1em/0.875em/0.85em scale on a 16px body. */
 const HEADING_SIZE = { 1: 32, 2: 24, 3: 20, 4: 16, 5: 14, 6: 13.6 };
@@ -19,8 +20,8 @@ const BODY_LINE = "24px";
  * Renders one piece of a document (see `markdown-layout.js`).
  *
  * @param {import("./file-logic.js").MarkdownBlock} block
- * @param {{ t: Record<string, string>, codeFont: string | null, idPrefix: string }} ctx
- *   `t` is the theme; `codeFont` the editor font for code; `idPrefix` keeps TextView ids unique.
+ * @param {{ t: Record<string, string>, codeFont: string | null, idPrefix: string, width: number, diagram: (source: string) => object }} ctx
+ *   Includes the available width and the drawing lookup for visible Mermaid fences.
  * @param {number} index
  * @returns {import("gpui-kit").Element}
  */
@@ -59,7 +60,7 @@ function renderBlock(block, ctx, path) {
     case "paragraph":
       return renderInline(block.text, ctx, path, BODY_SIZE, ctx.t.foreground);
     case "code":
-      return renderCode(block, ctx);
+      return isMermaidLang(block.lang) ? renderDiagram(block, ctx) : renderCode(block, ctx);
     case "quote":
       return renderQuote(block, ctx, path);
     case "list":
@@ -71,6 +72,26 @@ function renderBlock(block, ctx, path) {
     default:
       return div();
   }
+}
+
+/**
+ * Shows a fitted drawing, or the source while the renderer is pending or unavailable.
+ * @param {{ text: string }} block
+ * @param {object} ctx
+ */
+function renderDiagram(block, ctx) {
+  const diagram = ctx.diagram(block.text);
+  if (diagram.status === "ready") {
+    const size = mermaidDisplaySize(diagram, ctx.width);
+    return h_flex().w_full().justify_center().child(
+      image(diagram.src).flex_none().w(size.width).h(size.height)
+    );
+  }
+  const source = renderCode({ text: mermaidSourcePreview(block.text) }, ctx);
+  if (diagram.status !== "error") return source;
+  return v_flex().w_full().gap(6)
+    .child(div().w_full().text_size(13).text_color(ctx.t.muted).child(`Mermaid: ${diagram.message}`))
+    .child(source);
 }
 
 /**
@@ -156,7 +177,7 @@ function renderQuote(block, ctx, path) {
         .flex_1()
         .min_w(0)
         .text_color(ctx.t.muted)
-        .child(renderBlocks(block.blocks, ctx, path, 16))
+        .child(renderBlocks(block.blocks, { ...ctx, width: Math.max(1, ctx.width - 20) }, path, 16))
     );
 }
 
@@ -174,8 +195,10 @@ function renderList(block, ctx, path) {
     .gap(4)
     .pl(8)
     .children(
-      block.items.map((item, i) =>
-        h_flex()
+      block.items.map((item, i) => {
+        const markerWidth = item.checked !== null ? 14 : block.ordered ? 24 : 12;
+        const inner = { ...ctx, width: Math.max(1, ctx.width - 16 - markerWidth) };
+        return h_flex()
           .w_full()
           .items_start()
           .gap(8)
@@ -184,9 +207,9 @@ function renderList(block, ctx, path) {
             div()
               .flex_1()
               .min_w(0)
-              .child(renderBlocks(item.blocks, ctx, `${path}.${i}`, 8))
-          )
-      )
+              .child(renderBlocks(item.blocks, inner, `${path}.${i}`, 8))
+          );
+      })
     );
 }
 
