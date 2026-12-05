@@ -20,6 +20,7 @@ import {
   countLines,
   isContentDirty,
   encodeBase64Chunks,
+  utf8ToBase64,
   isFileReadonly,
   readonlyReason,
   shouldReloadWatchedFile,
@@ -469,6 +470,27 @@ test("encodeBase64Chunks - encodes text into bounded base64 chunks", () => {
   const unicode = "Hello, 世界! 🚀\nLine 2 with special chars: ' \" ` $";
   const uniChunks = encodeBase64Chunks(unicode, 16);
   assert.equal(Buffer.from(uniChunks.join(""), "base64").toString("utf-8"), unicode);
+});
+
+test("utf8ToBase64 - matches known base64 for UTF-8 text", () => {
+  assert.equal(utf8ToBase64(""), "");
+  assert.equal(utf8ToBase64("a"), "YQ==");
+  assert.equal(utf8ToBase64("ab"), "YWI=");
+  assert.equal(utf8ToBase64("abc"), "YWJj");
+  assert.equal(utf8ToBase64("ñ€😀 fin\r\n"), "w7Higqzwn5iAIGZpbg0K");
+});
+
+test("encodeBase64Chunks - does not depend on Buffer.prototype.toString", () => {
+  // Herdr's script engine returns "" from Buffer#toString, which made a remote save write an empty file.
+  const original = Buffer.prototype.toString;
+  Buffer.prototype.toString = () => "";
+  let chunks;
+  try {
+    chunks = encodeBase64Chunks("KEY=value\n");
+  } finally {
+    Buffer.prototype.toString = original;
+  }
+  assert.deepEqual(chunks, ["S0VZPXZhbHVlCg=="]);
 });
 
 test("shouldReloadWatchedFile - filters batch change events accurately", () => {
