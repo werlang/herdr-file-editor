@@ -373,6 +373,31 @@ export function isContentDirty(current, original) {
   return (current ?? "") !== (original ?? "");
 }
 
+const BASE64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/**
+ * Encodes a string as base64 of its UTF-8 bytes.
+ * Herdr's script engine has a `Buffer` that yields the right bytes but whose
+ * `toString()` returns an empty string, so the bytes are encoded here.
+ *
+ * @param {string} text - String to encode.
+ * @returns {string}
+ */
+export function utf8ToBase64(text) {
+  const bytes = Buffer.from(text, "utf-8");
+  let out = "";
+  for (let i = 0; i < bytes.length; i += 3) {
+    const hasSecond = i + 1 < bytes.length;
+    const hasThird = i + 2 < bytes.length;
+    const triple = (bytes[i] << 16) | ((hasSecond ? bytes[i + 1] : 0) << 8) | (hasThird ? bytes[i + 2] : 0);
+    out += BASE64_ALPHABET[(triple >> 18) & 63];
+    out += BASE64_ALPHABET[(triple >> 12) & 63];
+    out += hasSecond ? BASE64_ALPHABET[(triple >> 6) & 63] : "=";
+    out += hasThird ? BASE64_ALPHABET[triple & 63] : "=";
+  }
+  return out;
+}
+
 /**
  * Chunks a string into an array of base64 chunks, each within size limits.
  * Used for safely transferring file text to remote machines over SSH without
@@ -384,7 +409,7 @@ export function isContentDirty(current, original) {
  */
 export function encodeBase64Chunks(text, chunkSize = 50000) {
   if (typeof text !== "string") return [];
-  const b64 = Buffer.from(text, "utf-8").toString("base64");
+  const b64 = utf8ToBase64(text);
   if (b64.length === 0) return [""];
   const size = Number.isFinite(chunkSize) && chunkSize > 0 ? chunkSize : 50000;
   const chunks = [];
