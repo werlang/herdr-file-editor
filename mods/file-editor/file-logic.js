@@ -478,6 +478,9 @@ export function utf8FromBytes(bytes) {
 export function encodeBase64Chunks(text, chunkSize = 50000) {
   if (typeof text !== "string") return [];
   const b64 = utf8ToBase64(text);
+  if (text.length > 0 && b64.length === 0) {
+    throw new Error("Failed to base64-encode non-empty text");
+  }
   if (b64.length === 0) return [""];
   const size = Number.isFinite(chunkSize) && chunkSize > 0 ? chunkSize : 50000;
   const chunks = [];

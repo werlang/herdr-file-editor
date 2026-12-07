@@ -495,6 +495,16 @@ test("encodeBase64Chunks - does not depend on Buffer.prototype.toString", () => 
   assert.deepEqual(chunks, ["S0VZPXZhbHVlCg=="]);
 });
 
+test("encodeBase64Chunks - throws instead of returning empty for non-empty text", () => {
+  const originalFrom = Buffer.from;
+  Buffer.from = () => new Uint8Array(0);
+  try {
+    assert.throws(() => encodeBase64Chunks("KEY=value\n"), /base64-encode/i);
+  } finally {
+    Buffer.from = originalFrom;
+  }
+});
+
 test("utf8FromBytes - decodes UTF-8 without Buffer.prototype.toString", () => {
   assert.equal(utf8FromBytes(null), "");
   assert.equal(utf8FromBytes(new Uint8Array(0)), "");
