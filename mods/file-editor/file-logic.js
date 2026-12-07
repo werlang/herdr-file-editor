@@ -2838,3 +2838,45 @@ export function isTabSplit(allPanes, paneId = null, activeTabId = null) {
   }
   return false;
 }
+
+/**
+ * Finds the first pane frame in a layout tree whose header is `pane-plus`.
+ *
+ * @param {unknown} node layout node (or subtree)
+ * @returns {{ height?: number, reveal?: string, lone?: boolean } | null}
+ */
+function panePlusFrame(node) {
+  if (!node || typeof node !== "object") return null;
+  const frame = node.content?.pane;
+  if (frame?.header?.content?.mod === "pane-plus") {
+    return { height: frame.header.height, reveal: frame.header.reveal, lone: frame.lone === true };
+  }
+  for (const child of node.children ?? []) {
+    const found = panePlusFrame(child);
+    if (found) return found;
+  }
+  return null;
+}
+
+/**
+ * Height in pixels that a `pane-plus` header row reserves above this editor.
+ *
+ * With an in-flow header (`reveal: "always"`, the default) the frame reserves
+ * the row and the editor draws below it — but `pane-plus` draws nothing there
+ * on a mod pane like this editor, leaving an empty bar above the editor's own
+ * header. The editor shifts up by this amount to cover the reserved row.
+ * Returns 0 when there is no pane-plus frame, when the header overlays
+ * instead (`reveal: "hover"`, nothing reserved), or when this tab's pane is
+ * not framed (a lone pane without `lone: true`).
+ *
+ * @param {unknown} layoutNode root of the layout tree, as `layout()` returns it
+ * @param {number} tabPaneCount panes in this editor's tab
+ * @returns {number} reserved header height in px (0 = nothing to compensate)
+ */
+export function paneHeaderReserve(layoutNode, tabPaneCount = 0) {
+  const frame = panePlusFrame(layoutNode);
+  if (!frame || frame.reveal === "hover") return 0;
+  if (!(tabPaneCount > 1) && !frame.lone) return 0;
+  const height = Number(frame.height);
+  return Number.isFinite(height) && height > 0 ? height : 30;
+}

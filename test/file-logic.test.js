@@ -74,6 +74,7 @@ import {
   planFilePlacement,
   buildSplitPaneRequest,
   isTabSplit,
+  paneHeaderReserve,
   resolveFilesMenuPosition,
 } from "../mods/file-editor/file-logic.js";
 
@@ -2249,4 +2250,29 @@ test("isTabSplit - detects split tabs by paneId or activeTabId", () => {
   assert.equal(isTabSplit(splitPanes, "p-missing", "t-1"), true);
   assert.equal(isTabSplit(splitPanes, null, null), false);
   assert.equal(isTabSplit([], "p-1", "t-1"), false);
+});
+
+test("paneHeaderReserve - reserved pane-plus row only when framed and in-flow", () => {
+  const tree = (header, lone) => ({
+    children: [
+      {
+        content: {
+          tab: "active",
+          pane: { lone, header: { content: { mod: "pane-plus" }, ...header } },
+        },
+      },
+    ],
+  });
+  // In-flow (always/absent) + framed by lone or split: reserves the row height.
+  assert.equal(paneHeaderReserve(tree({ height: 30, reveal: "always" }, true), 1), 30);
+  assert.equal(paneHeaderReserve(tree({ height: 24 }, false), 2), 24);
+  assert.equal(paneHeaderReserve(tree({}, true), 1), 30);
+  // Overlay header reserves nothing.
+  assert.equal(paneHeaderReserve(tree({ height: 30, reveal: "hover" }, true), 1), 0);
+  // A lone pane without lone:true is not framed.
+  assert.equal(paneHeaderReserve(tree({ height: 30, reveal: "always" }, false), 1), 0);
+  // No pane-plus frame in the tree.
+  assert.equal(paneHeaderReserve({ children: [{ content: { mod: "files" } }] }, 2), 0);
+  assert.equal(paneHeaderReserve(null, 2), 0);
+  assert.equal(paneHeaderReserve(undefined, 2), 0);
 });

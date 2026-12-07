@@ -38,6 +38,7 @@ import {
   notify,
   closeOverlay,
   props,
+  layout,
 } from "herdr";
 import {
   splitPathInfo,
@@ -101,6 +102,7 @@ import {
   planFilePlacement,
   buildSplitPaneRequest,
   isTabSplit,
+  paneHeaderReserve,
   resolveFilesMenuPosition,
 } from "./file-logic.js";
 import {
@@ -1590,6 +1592,22 @@ export default class FileEditor extends View {
   }
 
   /**
+   * Height reserved above this editor by an in-flow `pane-plus` header row.
+   * `pane-plus` draws nothing on a mod pane, so the editor shifts up by this
+   * amount to cover the empty reserved row instead of sitting below it.
+   *
+   * @returns {number} reserved height in px (0 = nothing to compensate)
+   */
+  headerReserve() {
+    if (this.groupTab) return 0;
+    const paneId = this.findCurrentPaneId();
+    const all = panes() || [];
+    const own = paneId ? all.find((p) => p.pane === paneId) : null;
+    const tabPaneCount = own ? all.filter((p) => p.tab === own.tab).length : 0;
+    return paneHeaderReserve(layout(), tabPaneCount);
+  }
+
+  /**
    * Closes this file editor pane when it is part of a split tab.
    *
    * @param {import("gpui-kit").ViewContext} [cx]
@@ -2142,9 +2160,11 @@ export default class FileEditor extends View {
     const isCodeView = this.showsCodeView();
     const preview = this.isPreviewTab();
     const tabId = fileElementId("file-editor-tab", this.fileKey);
+    const reserve = this.headerReserve();
 
     return v_flex()
       .id(tabId)
+      .when(reserve > 0, (el) => el.relative().top(-reserve))
       .size_full()
       .min_h(0)
       .bg(t.background)
