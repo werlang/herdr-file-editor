@@ -6,7 +6,7 @@
  * view lifecycle lives in main.js.
  */
 
-import { splitPathInfo } from "./file-logic.js";
+import { splitPathInfo, utf8FromBytes } from "./file-logic.js";
 
 /** Maximum matches the in-editor find engine keeps for one query. */
 export const FIND_MATCH_CAP = 5000;
@@ -1348,7 +1348,7 @@ function rgText(value) {
   if (typeof value.text === "string") return value.text;
   if (typeof value.bytes === "string") {
     try {
-      return Buffer.from(value.bytes, "base64").toString("utf8");
+      return utf8FromBytes(Buffer.from(value.bytes, "base64"));
     } catch {
       return "";
     }

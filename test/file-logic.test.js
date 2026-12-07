@@ -21,6 +21,7 @@ import {
   isContentDirty,
   encodeBase64Chunks,
   utf8ToBase64,
+  utf8FromBytes,
   isFileReadonly,
   readonlyReason,
   shouldReloadWatchedFile,
@@ -492,6 +493,26 @@ test("encodeBase64Chunks - does not depend on Buffer.prototype.toString", () => 
     Buffer.prototype.toString = original;
   }
   assert.deepEqual(chunks, ["S0VZPXZhbHVlCg=="]);
+});
+
+test("utf8FromBytes - decodes UTF-8 without Buffer.prototype.toString", () => {
+  assert.equal(utf8FromBytes(null), "");
+  assert.equal(utf8FromBytes(new Uint8Array(0)), "");
+
+  const sample = "ascii, café, €100, 😀, fin\r\n";
+  const bytes = Buffer.from(sample, "utf-8");
+
+  const original = Buffer.prototype.toString;
+  Buffer.prototype.toString = () => "";
+  try {
+    assert.equal(utf8FromBytes(bytes), sample);
+    // Invalid standalone continuation byte becomes U+FFFD.
+    assert.equal(utf8FromBytes(new Uint8Array([0x61, 0x80, 0x62])), "a\uFFFDb");
+    // Truncated multi-byte sequence becomes U+FFFD.
+    assert.equal(utf8FromBytes(new Uint8Array([0xe2, 0x82])), "\uFFFD\uFFFD");
+  } finally {
+    Buffer.prototype.toString = original;
+  }
 });
 
 test("shouldReloadWatchedFile - filters batch change events accurately", () => {

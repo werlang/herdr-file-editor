@@ -13,6 +13,7 @@
  */
 
 import * as zlibModule from "zlib";
+import { utf8FromBytes } from "./file-logic.js";
 
 /** @type {any} */
 const zlib = zlibModule;
@@ -217,13 +218,13 @@ function parseAttributes(tag) {
 }
 
 /**
- * Decodes UTF-8 bytes through the runtime's Buffer implementation.
+ * Decodes UTF-8 bytes without relying on `Buffer#toString`.
  *
  * @param {Uint8Array} bytes
  * @returns {string}
  */
 function decodeUtf8(bytes) {
-  return Buffer.from(bytes).toString("utf-8");
+  return utf8FromBytes(bytes);
 }
 
 /**

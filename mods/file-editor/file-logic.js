@@ -399,6 +399,74 @@ export function utf8ToBase64(text) {
 }
 
 /**
+ * Decodes UTF-8 bytes into a JS string without `Buffer#toString` or `TextDecoder`.
+ * Herdr's script engine returns `""` from `Buffer#toString`, so UTF-8 decoding
+ * is performed directly on the byte array. Invalid sequences become U+FFFD.
+ *
+ * @param {Uint8Array | ArrayLike<number> | null | undefined} bytes
+ * @returns {string}
+ */
+export function utf8FromBytes(bytes) {
+  if (!bytes || !bytes.length) return "";
+  let out = "";
+  const len = bytes.length;
+  let i = 0;
+  while (i < len) {
+    const b0 = bytes[i++];
+    if (b0 < 0x80) {
+      out += String.fromCharCode(b0);
+    } else if (b0 >= 0xc2 && b0 <= 0xdf && i < len) {
+      const b1 = bytes[i];
+      if ((b1 & 0xc0) === 0x80) {
+        i++;
+        out += String.fromCharCode(((b0 & 0x1f) << 6) | (b1 & 0x3f));
+      } else {
+        out += "\uFFFD";
+      }
+    } else if (b0 >= 0xe0 && b0 <= 0xef && i + 1 < len) {
+      const b1 = bytes[i];
+      const b2 = bytes[i + 1];
+      const valid =
+        (b1 & 0xc0) === 0x80 &&
+        (b2 & 0xc0) === 0x80 &&
+        !(b0 === 0xe0 && b1 < 0xa0) &&
+        !(b0 === 0xed && b1 >= 0xa0);
+      if (valid) {
+        i += 2;
+        out += String.fromCharCode(((b0 & 0x0f) << 12) | ((b1 & 0x3f) << 6) | (b2 & 0x3f));
+      } else {
+        out += "\uFFFD";
+      }
+    } else if (b0 >= 0xf0 && b0 <= 0xf4 && i + 2 < len) {
+      const b1 = bytes[i];
+      const b2 = bytes[i + 1];
+      const b3 = bytes[i + 2];
+      const valid =
+        (b1 & 0xc0) === 0x80 &&
+        (b2 & 0xc0) === 0x80 &&
+        (b3 & 0xc0) === 0x80 &&
+        !(b0 === 0xf0 && b1 < 0x90) &&
+        !(b0 === 0xf4 && b1 >= 0x90);
+      if (valid) {
+        i += 3;
+        const cp =
+          ((b0 & 0x07) << 18) |
+          ((b1 & 0x3f) << 12) |
+          ((b2 & 0x3f) << 6) |
+          (b3 & 0x3f);
+        const offset = cp - 0x10000;
+        out += String.fromCharCode(0xd800 | (offset >> 10), 0xdc00 | (offset & 0x3ff));
+      } else {
+        out += "\uFFFD";
+      }
+    } else {
+      out += "\uFFFD";
+    }
+  }
+  return out;
+}
+
+/**
  * Chunks a string into an array of base64 chunks, each within size limits.
  * Used for safely transferring file text to remote machines over SSH without
  * exceeding per-argument command line bounds (MAX_ARG_STRLEN).
