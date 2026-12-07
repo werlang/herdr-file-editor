@@ -40,6 +40,7 @@ import {
   isLightColor,
   isImageFile,
   imageHeaderSize,
+  extractIcoPng,
   IMAGE_ZOOM_LEVELS,
   IMAGE_ZOOM_MIN,
   IMAGE_ZOOM_MAX,
@@ -1286,6 +1287,87 @@ test("imageHeaderSize - reads dimensions without decoding pixels", () => {
   assert.equal(imageHeaderSize(new Uint8Array(32)), null);
   assert.equal(imageHeaderSize(null), null);
   assert.equal(imageHeaderSize(undefined), null);
+});
+
+test("ICO - header size is the largest entry and the largest PNG entry extracts like a PNG", () => {
+  // Builds an ICO from literal entry/payload pairs: each entry is
+  // [widthByte, heightByte, payload], laid out after the 6-byte header.
+  // A width/height byte of 0 means 256, as in real icon files.
+  const buildIco = (entries) => {
+    const headerSize = 6 + entries.length * 16;
+    const total = entries.reduce((sum, [, , payload]) => sum + payload.length, headerSize);
+    const ico = new Uint8Array(total);
+    const dv = new DataView(ico.buffer);
+    ico.set([0, 0, 1, 0], 0);
+    dv.setUint16(4, entries.length, true);
+    let offset = headerSize;
+    entries.forEach(([width, height, payload], i) => {
+      const base = 6 + i * 16;
+      ico[base] = width;
+      ico[base + 1] = height;
+      dv.setUint32(base + 8, payload.length, true);
+      dv.setUint32(base + 12, offset, true);
+      ico.set(payload, offset);
+      offset += payload.length;
+    });
+    return ico;
+  };
+  const pngPayload = (marker) => {
+    const payload = new Uint8Array(16);
+    payload.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+    payload[8] = marker;
+    return payload;
+  };
+  const bmpPayload = new Uint8Array([40, 0, 0, 0, 1, 2, 3, 4]); // DIB header, no PNG signature
+
+  // Real icon files order entries smallest first: first is 16×16 BMP, the
+  // 256×256 entry (0 bytes) carries the largest PNG.
+  const smallPng = pngPayload(0x48);
+  const largePng = pngPayload(0xff);
+  const ico = buildIco([
+    [16, 16, bmpPayload],
+    [48, 48, smallPng],
+    [0, 0, largePng],
+  ]);
+  assert.deepEqual(imageHeaderSize(ico), { width: 256, height: 256 });
+  const extracted = extractIcoPng(ico);
+  assert.deepEqual({ width: extracted.width, height: extracted.height }, { width: 256, height: 256 });
+  assert.deepEqual(extracted.bytes, largePng);
+  // The extracted copy is detached from the source buffer.
+  ico[6 + 2 * 16 + 6 + 8] = 0x00;
+  assert.equal(extracted.bytes[8], 0xff);
+
+  // Entry order must not matter: largest first still extracts largest.
+  const descending = buildIco([
+    [0, 0, largePng],
+    [16, 16, bmpPayload],
+  ]);
+  assert.deepEqual(imageHeaderSize(descending), { width: 256, height: 256 });
+  assert.deepEqual(extractIcoPng(descending).bytes, largePng);
+
+  // A BMP-only icon has no PNG to extract, but its size is still the largest entry.
+  const bmpOnly = buildIco([
+    [16, 16, bmpPayload],
+    [32, 24, bmpPayload],
+  ]);
+  assert.deepEqual(imageHeaderSize(bmpOnly), { width: 32, height: 24 });
+  assert.equal(extractIcoPng(bmpOnly), null);
+
+  // A corrupt largest entry (declared data past the end of the file) is
+  // skipped in favour of the smaller valid PNG.
+  const corrupt = buildIco([
+    [16, 16, smallPng],
+    [0, 0, largePng],
+  ]);
+  new DataView(corrupt.buffer).setUint32(6 + 16 + 12, corrupt.length + 100, true);
+  const fallback = extractIcoPng(corrupt);
+  assert.deepEqual({ width: fallback.width, height: fallback.height }, { width: 16, height: 16 });
+  assert.deepEqual(fallback.bytes, smallPng);
+
+  assert.equal(extractIcoPng(null), null);
+  assert.equal(extractIcoPng(undefined), null);
+  assert.equal(extractIcoPng(new Uint8Array([0, 0, 1, 0])), null);
+  assert.equal(extractIcoPng(pngPayload(0x01)), null);
 });
 
 test("normalizeImageZoom - clamps to the supported range and defaults to fit", () => {

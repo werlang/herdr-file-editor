@@ -19,7 +19,7 @@ import { PdfPreview } from "./pdf-preview.js";
 import { fileDropCommand, pathIsWithin, treeMoveDestination } from "./file-drop.js";
 import { pruneTreeSelection, treeDeletionTargets, treeSelectionRange } from "./tree-selection.js";
 import { v_flex, h_flex, Editor, EditorState, Input, InputState, Scrollbar } from "gpui-base";
-import { readFile as readBinaryFile } from "fs/promises";
+import { readFile as readBinaryFile, writeFile as writeBinaryFile } from "fs/promises";
 import {
   spaces,
   panes,
@@ -74,6 +74,7 @@ import {
   isLightColor,
   isImageFile,
   imageHeaderSize,
+  extractIcoPng,
   IMAGE_ZOOM_MAX,
   IMAGE_ZOOM_MIN,
   normalizeImageZoom,
@@ -2557,7 +2558,9 @@ export default class FileEditor extends View {
    * Copies the picture into the app's own cache folder, so the host can draw it.
    * The host only reads images under the app folder, so each load writes a new,
    * timestamped copy and removes the previous one. Outside `mods/`, so the copy
-   * does not trigger a mod reload.
+   * does not trigger a mod reload. An `.ico` icon is cached as its largest
+   * PNG entry instead (see `extractIcoPng`): the host draws PNGs, not the ICO
+   * container, so the icon preview would otherwise come up blank or 16×16.
    *
    * @param {import("gpui-kit").ViewContext} cx
    */
@@ -2573,15 +2576,42 @@ export default class FileEditor extends View {
     const safe = src.replace(/[^A-Za-z0-9._-]+/g, "_").slice(-120);
     const rel = `cache/file-editor/${safe}-${Date.now()}.${ext}`;
     const home = appHome();
+    const dir = `${home}/cache/file-editor`;
     // Copy, then drop every older copy of this same image.
     const script = 'mkdir -p "$1" && cp -f "$4" "$3" && for old in "$1/$2"-*; do [ "$old" = "$3" ] || rm -f "$old"; done';
     this.imageLoading = true;
     cx.spawn(async (cx) => {
       const [r, bytes] = await Promise.all([
-        exec("sh", ["-c", script, "copy", `${home}/cache/file-editor`, safe, `${home}/${rel}`, src]).catch(() => null),
+        exec("sh", ["-c", script, "copy", dir, safe, `${home}/${rel}`, src]).catch(() => null),
         readBinaryFile(src).catch(() => null),
       ]);
       if (this.closed || file !== this.file || this.pendingTreeMove) return;
+      // ICO: cache the largest PNG entry as a standalone `.png`, so the icon
+      // shows like its PNG twin instead of as a blank container. The copied
+      // `.ico` is dropped with the older copies below.
+      const icoPng = ext === "ico" && bytes ? extractIcoPng(bytes) : null;
+      if (icoPng) {
+        const pngRel = `cache/file-editor/${safe}-${Date.now()}.png`;
+        const pngPath = `${home}/${pngRel}`;
+        let ok = false;
+        try {
+          await exec("sh", ["-c", 'mkdir -p "$1"', "cache", dir]);
+          await writeBinaryFile(pngPath, icoPng.bytes);
+          ok = true;
+        } catch {
+          ok = false;
+        }
+        if (ok) {
+          await exec("sh", ["-c", 'for old in "$1/$2"-*; do [ "$old" = "$3" ] || rm -f "$old"; done', "clean", dir, safe, pngPath]).catch(() => null);
+        }
+        if (this.closed || file !== this.file || this.pendingTreeMove) return;
+        this.imageLoading = false;
+        this.imageSize = ok ? { width: icoPng.width, height: icoPng.height } : null;
+        this.imageSrc = ok ? pngRel : null;
+        this.fileError = ok ? null : "Could not load this image.";
+        cx.notify();
+        return;
+      }
       this.imageLoading = false;
       if (r?.code === 0) {
         this.imageSize = bytes ? imageHeaderSize(bytes) : null;

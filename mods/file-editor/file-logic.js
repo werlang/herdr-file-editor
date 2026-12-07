@@ -1679,6 +1679,79 @@ export function isImageFile(fileName) {
 }
 
 /**
+ * Parses the directory entries of an ICO/CUR file: a 6-byte header (reserved,
+ * type, count) followed by 16-byte entries. A dimension byte of 0 means 256.
+ * Entries whose declared image data falls outside the file are kept (their
+ * dimensions are still readable) and rejected later by the extraction path.
+ *
+ * @param {Uint8Array} data
+ * @returns {Array<{ width: number, height: number, size: number, offset: number }> | null}
+ */
+function parseIcoEntries(data) {
+  if (
+    data.length < 6 ||
+    data[0] !== 0 ||
+    data[1] !== 0 ||
+    (data[2] !== 1 && data[2] !== 2) ||
+    data[3] !== 0
+  ) {
+    return null;
+  }
+  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  const count = view.getUint16(4, true);
+  if (count === 0 || 6 + count * 16 > data.length) return null;
+  const entries = [];
+  for (let i = 0; i < count; i += 1) {
+    const base = 6 + i * 16;
+    entries.push({
+      width: data[base] || 256,
+      height: data[base + 1] || 256,
+      size: view.getUint32(base + 8, true),
+      offset: view.getUint32(base + 12, true),
+    });
+  }
+  return entries;
+}
+
+/** PNG file signature, present at the start of every PNG-compressed ICO entry. */
+const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+
+/**
+ * Extracts the largest PNG-compressed entry from ICO/CUR bytes.
+ *
+ * The host image loader draws PNG files but not the ICO container, so an
+ * `.ico` preview copies the largest entry out as a standalone PNG instead —
+ * the same picture the `.png` twin of an icon shows, at its largest size.
+ * Entries carrying BMP/DIB data, and entries whose declared data falls
+ * outside the file, are skipped; a smaller valid PNG entry still wins over
+ * a corrupt larger one. Returns null when no entry is a usable PNG.
+ *
+ * @param {Uint8Array | ArrayLike<number> | null | undefined} bytes
+ * @returns {{ bytes: Uint8Array, width: number, height: number } | null}
+ */
+export function extractIcoPng(bytes) {
+  if (!bytes || typeof bytes.length !== "number" || bytes.length < 16) return null;
+  const data = bytes instanceof Uint8Array ? bytes : Uint8Array.from(bytes);
+  const entries = parseIcoEntries(data);
+  if (!entries?.length) return null;
+  let best = null;
+  for (const entry of entries) {
+    if (entry.size < PNG_SIGNATURE.length || entry.offset + entry.size > data.length) continue;
+    if (!PNG_SIGNATURE.every((byte, i) => data[entry.offset + i] === byte)) continue;
+    const area = entry.width * entry.height;
+    if (!best || area > best.width * best.height || (area === best.width * best.height && entry.size > best.size)) {
+      best = entry;
+    }
+  }
+  if (!best) return null;
+  return {
+    bytes: data.slice(best.offset, best.offset + best.size),
+    width: best.width,
+    height: best.height,
+  };
+}
+
+/**
  * Reads the pixel dimensions of a picture from its file header, without
  * decoding the pixels. Used to lay out picture previews with the right aspect
  * ratio and a zoom level that is relative to the fit-to-pane size.
@@ -1818,9 +1891,16 @@ export function imageHeaderSize(bytes) {
     return best;
   }
 
-  // ICO/CUR: 16-byte directory entry; a zero dimension means 256.
-  if (data[0] === 0 && data[1] === 0 && data[2] === 1 && data[3] === 0) {
-    return size(data[6] || 256, data[7] || 256);
+  // ICO/CUR: the largest directory entry, not the first — entries are usually
+  // ordered smallest first, so the first would lay the preview out at 16×16
+  // while the icon's PNG twin shows at full size. Mirrors the AVIF branch.
+  const icoEntries = parseIcoEntries(data);
+  if (icoEntries?.length) {
+    let best = null;
+    for (const entry of icoEntries) {
+      if (!best || entry.width * entry.height > best.width * best.height) best = entry;
+    }
+    return size(best.width, best.height);
   }
 
   return null;
