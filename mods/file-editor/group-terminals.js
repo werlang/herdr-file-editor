@@ -1,4 +1,4 @@
-import { layout, notify, openOverlay, panes, run, setShared, shared, spaces } from "herdr";
+import { appHome, layout, notify, openOverlay, panes, readTextFile, run, setShared, shared, spaces } from "herdr";
 
 export const GROUP_ROOT = "right-tab-group";
 export const EDITOR_SLOT = "file-editor-group";
@@ -23,10 +23,63 @@ export function openGroupFilePicker(at = "pointer") {
   openOverlay({ mod: "file-editor", kind: "popup", width: 420, height: 520, at, props: { fileGroupPicker: true } });
 }
 
+/** Detect optional mods that support the right group's layout blocks. */
+async function manifest(mod) {
+  try {
+    const text = await readTextFile(`${appHome()}/mods/${mod}/mod.json`);
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
 /** Create background tabs once, then show their native terminal blocks in the right group. */
 export class GroupTerminals {
   constructor() {
     this.pending = [];
+    this.views = null;
+  }
+
+  /** Refresh the optional header and chat capabilities together. */
+  async probe() {
+    const [header, chat] = await Promise.all(["pane-plus", "agent-chat"].map(manifest));
+    this.views = {
+      header: header?.groupView === true,
+      chat: header?.groupViewRows === true && chat?.layoutBlock === true,
+    };
+  }
+
+  /** Keep terminal and chat blocks at the same depth for Herdr's command bridge. */
+  terminalSlot(tab, existing) {
+    const id = this.slot(tab.id);
+    const original = { id: `${id}:original`, type: "block", content: { terminal: tab.terminal } };
+    const hasChat = this.views.chat && tab.agent;
+
+    if (!this.views.header) {
+      if (existing?.content?.terminal === tab.terminal) return existing;
+      return { id, type: "block", content: original.content };
+    }
+    const header = existing?.children?.[0]?.content;
+    const chat = existing?.children?.[2];
+    if (header?.props?.groupView === id && header.props.terminal === tab.terminal
+      && Boolean(chat) === hasChat) return existing;
+
+    const chatId = `${id}:chat`;
+    const showingChat = hasChat && (chat ? !chat.hidden : existing?.children?.[1]?.active === chatId);
+    const children = [
+      {
+        id: `${id}:header`, type: "block", size: { px: 30 },
+        content: { mod: "pane-plus", props: { terminal: tab.terminal, groupView: id } },
+      },
+      { ...original, hidden: showingChat },
+    ];
+    if (hasChat) {
+      children.push({
+        id: chatId, type: "block", hidden: !showingChat,
+        content: { mod: "agent-chat", props: { terminal: tab.terminal, layoutBlock: chatId } },
+      });
+    }
+    return { id, type: "column", resizable: false, children };
   }
 
   sync() {
@@ -69,25 +122,37 @@ export class GroupTerminals {
     const available = tabs.flatMap((tab) => {
       const member = next[tab.id];
       if (!member) return [];
-      const terminal = paneList.find((pane) => pane.tab === tab.id && pane.terminal)?.terminal;
-      return terminal ? [{ id: tab.id, ...member, terminal, name: tab.name.startsWith(TAB_STUB) ? member.name : tab.name, status: tab.status }] : [];
+      const pane = paneList.find((pane) => pane.tab === tab.id && pane.terminal);
+      return pane ? [{
+        id: tab.id,
+        ...member,
+        terminal: pane.terminal,
+        agent: Boolean(pane.program?.agent || pane.app),
+        name: tab.name.startsWith(TAB_STUB) ? member.name : tab.name,
+        status: tab.status,
+      }] : [];
     });
     const tree = layout();
     const stack = groupNode(tree, TERMINAL_STACK);
     if (!stack) return { available: [], opened: [] };
 
-    // Each block is installed once. Ordinary tab switching uses layout.select.
-    const existing = new Map(stack.children.map((node) => [node.id, node.content?.terminal]));
-    const additions = available.filter((tab) => existing.get(this.slot(tab.id)) !== tab.terminal);
-    if (additions.length) {
-      const replacing = new Set(additions.map((tab) => this.slot(tab.id)));
-      stack.children = [
-        ...stack.children.filter((child) => !replacing.has(child.id)),
-        ...additions.map((tab) => ({
-          id: this.slot(tab.id), type: "block", content: { terminal: tab.terminal },
-        })),
-      ];
-      run("layout.set", { layout: tree });
+    // Keep existing children (and their view selections) until a terminal changes
+    // or a companion is installed or removed. Drop blocks for closed backing tabs.
+    if (this.views) {
+      const existing = new Map(stack.children.map((node) => [node.id, node]));
+      const backed = new Set(tabs.map((tab) => this.slot(tab.id)));
+      for (const id of existing.keys()) {
+        if (!backed.has(id)) existing.delete(id);
+      }
+      for (const tab of available) {
+        const id = this.slot(tab.id);
+        existing.set(id, this.terminalSlot(tab, existing.get(id)));
+      }
+      const children = [...existing.values()];
+      if (children.length !== stack.children.length || children.some((child, index) => child !== stack.children[index])) {
+        stack.children = children;
+        run("layout.set", { layout: tree });
+      }
     }
     return { available, opened };
   }

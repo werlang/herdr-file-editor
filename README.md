@@ -54,6 +54,8 @@ herdr-app do pane.split --direction right --mod file-editor
 
 With the split-group block configured in the [tabs-ref layout](https://github.com/werlang/herdr-tab-actions#file-tab-group), use **+ → Add Split Group to the Right**. The file group’s own **+** opens a picker for that group. Explorer and search results also open in the group while it is visible. Each space keeps its own open files and selection while the layout is loaded. Single-click previews are replaced by the next preview. Double-click or edit a file to keep its tab.
 
+With current versions of `pane-plus` and `agent-chat`, hover at the top of an agent in this group to switch between its terminal and chat. The view belongs to that right-group tab.
+
 ### A real editor
 
 - **Edit and save.** Line numbers, folding, soft wrap, go to line, and keys to move, duplicate or delete lines.

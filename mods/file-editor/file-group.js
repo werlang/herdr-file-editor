@@ -34,6 +34,7 @@ export class FileEditorGroup {
     this.tabsOverflow = false;
     this.terminals = new GroupTerminals();
     const probe = (cx) => cx.spawn(async (cx) => {
+      await this.terminals.probe();
       try {
         const content = await readTextFile(`${appHome()}/mods/new-menu-plus/mod.json`);
         this.hasNewMenu = JSON.parse(content)?.terminalGroups === true;
