@@ -5193,7 +5193,7 @@ export default class FileEditor extends View {
       bounds: event?.bounds,
       zoom: Number(settings()?.zoom) || 1,
       menuWidth: 180,
-      menuHeight: target.dir ? 88 : 114,
+      menuHeight: target.dir ? 88 : 164,
     });
     this.contextMenu = { path: target.path, dir: target.dir, x, y };
     cx.notify();
@@ -6848,6 +6848,9 @@ export default class FileEditor extends View {
             el.child(item("files-menu-open-pane", "Place in empty pane", "mods/file-editor/file.svg", (cx) => this.openFileTab(menu.path, cx, { permanent: true, native: true })))
           )
           .child(item("files-menu-copy", "Copy path", "mods/file-editor/copy.svg", (cx) => this.copyPathToClipboard(menu.path, menu.dir, cx)))
+          .when(!menu.dir, (el) => el.child(
+            item("files-menu-chat-context", "Add to chat context", "mods/file-editor/file.svg", (cx) => this.addFileToChat(menu.path, cx))
+          ))
           .child(item("files-menu-rename", "Rename", "mods/file-editor/rename.svg", (cx) => this.openRenameDialog(menu.path, menu.dir, cx)))
           .child(
             item("files-menu-delete", deleteLabel, "mods/file-editor/trash.svg", (cx) => this.openDeleteDialog(menu.path, menu.dir, cx), {
@@ -6855,6 +6858,21 @@ export default class FileEditor extends View {
             })
           )
       );
+  }
+
+  /** Sends the file path to a visible agent chat in the current tab. */
+  addFileToChat(path, cx) {
+    const request = {
+      path: resolveAbsolutePath(this.root, path),
+      on: this.on ?? null,
+      tab: focused()?.tab,
+      time: Date.now(),
+    };
+    setShared("agent-chat.file-context", request);
+    run("agent-chat.file-context");
+    cx.timer.after(3000, () => {
+      if (shared("agent-chat.file-context")?.time === request.time) setShared("agent-chat.file-context", null);
+    });
   }
 
   /** Tracks native drag movement before hovered rows receive the same event. */
@@ -6909,13 +6927,27 @@ export default class FileEditor extends View {
     this.dropHoverTimer = cx.timer.after(FILE_DROP_HOVER_TIMEOUT_MS, expire);
   }
 
-  /** Gives the hovered row first chance to consume the release in the bubble phase. */
-  clearTreeDragAfterRelease(cx) {
+  /** Shares a file released outside the Explorer with the pane under that same release. */
+  finishTreeDrag(event, cx) {
     this.treePressed = false;
     this.clearDropTarget(cx);
     const drag = this.treeDrag;
-    if (drag) cx.timer.after(0, () => {
+    if (!drag) return;
+    const { local_position: point, bounds } = event;
+    const outside = point && bounds &&
+      (point.x < 0 || point.y < 0 || point.x >= bounds.width || point.y >= bounds.height);
+    const drop = outside && drag.active && !drag.isDir && this.current(drag.context) ? {
+      path: resolveAbsolutePath(this.root, drag.path),
+      on: this.on ?? null,
+      x: event.position.x,
+      y: event.position.y,
+      time: Date.now(),
+    } : null;
+    // Window observers run before the hovered pane's mouse-up handler.
+    if (drop) setShared("agent-chat.explorer-drop", drop);
+    cx.timer.after(0, () => {
       if (this.treeDrag === drag) this.treeDrag = null;
+      if (drop && shared("agent-chat.explorer-drop")?.time === drop.time) setShared("agent-chat.explorer-drop", null);
     });
   }
 
@@ -7249,6 +7281,9 @@ export default class FileEditor extends View {
       .on_action("file-editor.search", (_event, cx) => this.focusSearch(cx))
       .when(!picker, (element) => element.on_mouse_down("right", (event, cx) => this.openRowContextMenu(event, cx)))
       .on_key_down((event, cx) => this.handleFilesKeyDown(event, cx))
+      .on_key_up((event) => {
+        if (event.key === "escape") this.treeDrag = null;
+      })
       .child(
         renderSidebarSectionHeader({
           id: "files-section-explorer",
@@ -7299,7 +7334,7 @@ export default class FileEditor extends View {
             .when(this.dropTarget?.folder === "", (el) => el.rounded(7).border_1().border_color(t.accent))
             .when(!picker && Boolean(this.root), (el) => el
               .on_window_mouse_move((event, cx) => this.trackTreeDrag(event, cx))
-              .on_window_mouse_up("left", (_event, cx) => this.clearTreeDragAfterRelease(cx))
+              .on_window_mouse_up("left", (event, cx) => this.finishTreeDrag(event, cx))
               .on_mouse_move((event, cx) => this.showDropTarget("", event, cx))
               .on_mouse_up("left", (_event, cx) => this.dropTreeEntry("", cx))
               .on_drop((event, cx) => this.dropExternalPaths(event.paths, "", cx)))
