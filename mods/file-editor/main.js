@@ -103,6 +103,7 @@ import {
   buildSplitPaneRequest,
   isTabSplit,
   paneHeaderReserve,
+  hasVisibleAgentChat,
   resolveFilesMenuPosition,
 } from "./file-logic.js";
 import {
@@ -5176,7 +5177,7 @@ export default class FileEditor extends View {
   }
 
   /**
-   * Opens the right-click menu at the pane-relative press position.
+   * Opens the right-click menu and checks for the optional Agent Chat mod.
    *
    * @param {import("gpui-kit").MouseButtonEvent} event
    * @param {import("gpui-kit").ViewContext} cx
@@ -5195,8 +5196,20 @@ export default class FileEditor extends View {
       menuWidth: 180,
       menuHeight: target.dir ? 88 : 164,
     });
-    this.contextMenu = { path: target.path, dir: target.dir, x, y };
+    const menu = { path: target.path, dir: target.dir, x, y, chatInstalled: false };
+    this.contextMenu = menu;
     cx.notify();
+    if (target.dir) return;
+    cx.spawn(async (cx) => {
+      try {
+        const manifest = await readTextFile(`${appHome()}/mods/agent-chat/mod.json`);
+        if (this.contextMenu !== menu || !JSON.parse(manifest)) return;
+        menu.chatInstalled = true;
+        cx.notify();
+      } catch {
+        // This companion is optional.
+      }
+    });
   }
 
   /**
@@ -6773,7 +6786,7 @@ export default class FileEditor extends View {
   }
 
   /**
-   * Renders the file tree right-click menu over the pane.
+   * Renders the file tree menu with context available only for a visible chat.
    *
    * @param {Record<string, string>} t
    * @returns {import("gpui-kit").Element | null}
@@ -6788,6 +6801,7 @@ export default class FileEditor extends View {
     const activeTab = (activeSpace?.tabs ?? []).find((t) => t.active);
     const tabPanes = activeTab ? (panes() || []).filter((p) => p.tab === activeTab.id) : [];
     const hasEmptySplit = tabPanes.length > 1 && tabPanes.some(isEmptyPane);
+    const canAddToChat = !menu.dir && menu.chatInstalled && hasVisibleAgentChat(layout(), tabPanes);
 
     const item = (id, label, iconPath, action, options = {}) =>
       h_flex()
@@ -6848,7 +6862,7 @@ export default class FileEditor extends View {
             el.child(item("files-menu-open-pane", "Place in empty pane", "mods/file-editor/file.svg", (cx) => this.openFileTab(menu.path, cx, { permanent: true, native: true })))
           )
           .child(item("files-menu-copy", "Copy path", "mods/file-editor/copy.svg", (cx) => this.copyPathToClipboard(menu.path, menu.dir, cx)))
-          .when(!menu.dir, (el) => el.child(
+          .when(canAddToChat, (el) => el.child(
             item("files-menu-chat-context", "Add to chat context", "mods/file-editor/file.svg", (cx) => this.addFileToChat(menu.path, cx))
           ))
           .child(item("files-menu-rename", "Rename", "mods/file-editor/rename.svg", (cx) => this.openRenameDialog(menu.path, menu.dir, cx)))

@@ -2880,3 +2880,19 @@ export function paneHeaderReserve(layoutNode, tabPaneCount = 0) {
   const height = Number(frame.height);
   return Number.isFinite(height) && height > 0 ? height : 30;
 }
+
+/**
+ * Finds a chat in the visible panes of the current tab or the shown layout.
+ * Hidden layout branches and unselected stack children do not receive commands.
+ */
+export function hasVisibleAgentChat(node, tabPanes = []) {
+  const zoomed = tabPanes.find((pane) => pane.zoomed);
+  if (zoomed ? zoomed.mod === "agent-chat" : tabPanes.some((pane) => pane.mod === "agent-chat")) return true;
+  if (!node || node.hidden) return false;
+  if (node.content?.mod === "agent-chat" && !node.content.props?.demo) return true;
+  const children = node.children ?? [];
+  if (node.type !== "stack") return children.some((child) => hasVisibleAgentChat(child));
+  const active = children.find((child) => child.id === node.active && !child.hidden)
+    ?? children.find((child) => !child.hidden);
+  return hasVisibleAgentChat(active);
+}

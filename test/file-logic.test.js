@@ -75,6 +75,7 @@ import {
   buildSplitPaneRequest,
   isTabSplit,
   paneHeaderReserve,
+  hasVisibleAgentChat,
   resolveFilesMenuPosition,
 } from "../mods/file-editor/file-logic.js";
 
@@ -2275,4 +2276,17 @@ test("paneHeaderReserve - reserved pane-plus row only when framed and in-flow", 
   assert.equal(paneHeaderReserve({ children: [{ content: { mod: "files" } }] }, 2), 0);
   assert.equal(paneHeaderReserve(null, 2), 0);
   assert.equal(paneHeaderReserve(undefined, 2), 0);
+});
+
+test("file context requires a visible Agent Chat pane or layout block", () => {
+  const chat = { id: "chat", type: "block", content: { mod: "agent-chat" } };
+  const terminal = { id: "terminal", type: "block", content: { terminal: "t1" } };
+  const stack = { type: "stack", active: "terminal", children: [terminal, chat] };
+
+  assert.equal(hasVisibleAgentChat(stack), false);
+  assert.equal(hasVisibleAgentChat({ ...stack, active: "chat" }), true);
+  assert.equal(hasVisibleAgentChat({ ...stack, active: "chat", hidden: true }), false);
+  assert.equal(hasVisibleAgentChat({ ...stack, active: "chat", children: [terminal, { ...chat, hidden: true }] }), false);
+  assert.equal(hasVisibleAgentChat(null, [{ mod: "agent-chat" }]), true);
+  assert.equal(hasVisibleAgentChat(null, [{ mod: "agent-chat" }, { terminal: "t1", zoomed: true }]), false);
 });
