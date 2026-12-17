@@ -57,23 +57,24 @@ export class FileEditorGroup {
       for (const request of requests) this.open(request, cx);
     }
     const { available, opened } = this.terminals.sync();
-    for (const terminal of available) {
-      const group = this.group(terminal.space);
-      const previous = group.tabs.find((tab) => tab.id === terminal.id);
-      if (previous) Object.assign(previous, terminal);
-      else group.tabs.push(terminal);
-      if (group.selected === null || opened.some((tab) => tab.id === terminal.id)) group.selected = terminal.id;
+    for (const item of available) {
+      const group = this.group(item.space);
+      const previous = group.tabs.find((tab) => tab.id === item.id);
+      if (previous) Object.assign(previous, item);
+      else group.tabs.push(item);
+      if (group.selected === null || opened.some((tab) => tab.id === item.id)) group.selected = item.id;
     }
-    const terminalIds = new Set(available.map((tab) => tab.id));
+    const stackIds = new Set(available.map((tab) => tab.id));
     for (const group of this.groups.values()) {
-      group.tabs = group.tabs.filter((tab) => !tab.terminal || terminalIds.has(tab.id));
+      group.tabs = group.tabs.filter((tab) => (!tab.terminal && !tab.chat) || stackIds.has(tab.id));
       if (!group.tabs.some((tab) => tab.id === group.selected)) group.selected = group.tabs.at(-1)?.id ?? null;
     }
     const group = this.groups.get(space);
     const active = group?.tabs.find((tab) => tab.id === group.selected);
-    this.terminals.show(active?.terminal ? active : null);
+    this.terminals.show(active?.terminal || active?.chat ? active : null);
     const editState = group?.tabs.map((tab) => {
       if (tab.terminal) return [tab.id, tab.name, tab.status, group.selected].join(":");
+      if (tab.chat) return [tab.id, tab.name, group.selected].join(":");
       const editor = this.editors.get(tab.id);
       if (editor?.groupPromoted) tab.preview = false;
       return [editor?.dirty === true, editor?.file, tab.preview].join(":");
@@ -105,7 +106,7 @@ export class FileEditorGroup {
   /** Retain permanent editors and replace only an untouched preview. */
   open(request, cx) {
     const group = this.group(request.space);
-    const existing = group.tabs.find((tab) => !tab.terminal && this.matches(tab, request));
+    const existing = group.tabs.find((tab) => !tab.terminal && !tab.chat && this.matches(tab, request));
     if (existing) {
       if (request.permanent) existing.preview = false;
       if (request.find) {
@@ -143,6 +144,13 @@ export class FileEditorGroup {
       run("tab.close", { id: tab.id });
       return;
     }
+    if (tab.chat) {
+      this.terminals.closeChat(tab.id);
+      const index = group.tabs.indexOf(tab);
+      group.tabs.splice(index, 1);
+      if (group.selected === tab.id) group.selected = group.tabs[Math.min(index, group.tabs.length - 1)]?.id ?? null;
+      return;
+    }
     const editor = this.editors.get(tab.id);
     if (editor?.dirty || editor?.saving) return;
     const index = group.tabs.indexOf(tab);
@@ -168,7 +176,7 @@ export class FileEditorGroup {
   /** Keep the explorer's file highlight in sync with the selected group tab. */
   publishSelection(group) {
     const tab = group?.tabs.find((candidate) => candidate.id === group.selected);
-    if (!tab || tab.terminal) return;
+    if (!tab || tab.terminal || tab.chat) return;
     const editor = this.editors.get(tab.id);
     const file = editor?.pendingTreeMove ?? editor?.file ?? tab.file;
     setShared("file-editor.activeFile", { root: tab.folder, file });
@@ -190,7 +198,7 @@ export class FileEditorGroup {
           .hover((style) => style.bg(t.hover))
           .on_click(() => run("layout.hide", { id: groupNode(layout(), GROUP_ROOT) ? GROUP_ROOT : EDITOR_SLOT }))
           .child(svg("mods/file-editor/close.svg").size(12).text_color(t.muted))))
-      .when(!active?.terminal, (element) => element.child(div().flex_1().min_h(0).min_w(0).overflow_hidden()
+      .when(!active?.terminal && !active?.chat, (element) => element.child(div().flex_1().min_h(0).min_w(0).overflow_hidden()
         .child(active?.entity ?? div().p(12).text_size(13).text_color(t.muted).child("Use + to open a terminal, agent, or file."))));
   }
 
@@ -215,19 +223,19 @@ export class FileEditorGroup {
   /** A single tab supports selection, preview promotion and clean close. */
   renderTab(group, tab, t) {
     const editor = this.editors.get(tab.id);
-    const title = tab.terminal ? tab.name : splitPathInfo(editor?.file ?? tab.file).base;
+    const title = tab.terminal || tab.chat ? tab.name : splitPathInfo(editor?.file ?? tab.file).base;
     const dirty = Boolean(editor?.dirty);
     const selected = tab.id === group.selected;
     return h_flex().id(fileElementId("file-group-tab", String(tab.id))).h(29).flex_none().gap(6).px(8).rounded(5)
       .items_center().cursor_pointer().hover((style) => style.bg(t.hover))
       .when(selected, (element) => element.bg(t.selected))
       .text_color(selected ? t.foreground : t.muted).text_size(12)
-      .tooltip(tab.terminal ? title : editor?.file ?? tab.file)
+      .tooltip(tab.terminal || tab.chat ? title : editor?.file ?? tab.file)
       .on_click((event, cx) => {
         group.selected = tab.id;
         if (event.click_count >= 2) tab.preview = false;
         this.publishSelection(group);
-        this.terminals.show(tab.terminal ? tab : null);
+        this.terminals.show(tab.terminal || tab.chat ? tab : null);
         cx.notify();
       })
       .child(div().max_w(160).truncate().when(tab.preview, (element) => element.italic()).child(title))

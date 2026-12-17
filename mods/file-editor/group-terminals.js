@@ -1,10 +1,12 @@
 import { appHome, layout, notify, openOverlay, panes, readTextFile, run, setShared, shared, spaces } from "herdr";
+import { chatTabBlock, chatTabRecord, isModRequest, removeChatTab, upsertChatTab } from "./group-logic.js";
 
 export const GROUP_ROOT = "right-tab-group";
 export const EDITOR_SLOT = "file-editor-group";
 export const TERMINAL_STACK = "right-group-terminals";
 export const TERMINAL_REQUESTS = "tabs.rightGroupRequests";
 const MEMBERS = "tabs.rightGroup";
+const CHATS = "tabs.rightGroupChats";
 const TAB_STUB = "Right group · pending ";
 let count = 0;
 
@@ -83,12 +85,20 @@ export class GroupTerminals {
   }
 
   sync() {
+    const opened = [];
+    const openedTerminals = [];
     const requests = shared(TERMINAL_REQUESTS) ?? [];
     if (requests.length) {
       setShared(TERMINAL_REQUESTS, []);
       const tree = layout();
       if (groupNode(tree, TERMINAL_STACK)) {
         for (const request of requests) {
+          if (isModRequest(request)) {
+            const record = chatTabRecord(request, `chat-${Date.now()}-${++count}`);
+            setShared(CHATS, upsertChatTab(shared(CHATS), record));
+            opened.push(record);
+            continue;
+          }
           const name = TAB_STUB + Date.now() + "-" + ++count;
           this.pending.push({ ...request, marker: name, expires: Date.now() + 10000 });
           run("tab.new", { ...request, name, focus: false });
@@ -97,8 +107,8 @@ export class GroupTerminals {
     }
     const members = shared(MEMBERS) ?? {};
     const tabs = spaces().flatMap((space) => space.tabs.map((tab) => ({ ...tab, space: space.id })));
+    const chatTabs = (shared(CHATS) ?? []).map((chat) => ({ ...chat, chat: true }));
     const paneList = panes();
-    const opened = [];
     const next = { ...members };
 
     this.pending = this.pending.filter((req) => {
@@ -107,6 +117,7 @@ export class GroupTerminals {
       if (terminal) {
         next[tab.id] = { space: req.space, terminal, name: req.name };
         opened.push({ id: tab.id, ...next[tab.id] });
+        openedTerminals.push({ id: tab.id, name: req.name });
         return false;
       }
       if (Date.now() < req.expires) return true;
@@ -114,10 +125,10 @@ export class GroupTerminals {
       return false;
     });
 
-    if (opened.length) {
+    if (openedTerminals.length) {
       // Hide the native backing tabs before renaming, so they never flash in the main strip.
       setShared(MEMBERS, next);
-      for (const tab of opened) run("tab.rename", { id: tab.id, name: tab.name });
+      for (const tab of openedTerminals) run("tab.rename", { id: tab.id, name: tab.name });
     }
     const available = tabs.flatMap((tab) => {
       const member = next[tab.id];
@@ -132,21 +143,27 @@ export class GroupTerminals {
         status: tab.status,
       }] : [];
     });
+    const all = [...available, ...chatTabs];
     const tree = layout();
     const stack = groupNode(tree, TERMINAL_STACK);
     if (!stack) return { available: [], opened: [] };
 
     // Keep existing children (and their view selections) until a terminal changes
-    // or a companion is installed or removed. Drop blocks for closed backing tabs.
+    // or a companion is installed or removed. Drop blocks for closed backing tabs
+    // or removed chat tabs.
     if (this.views) {
       const existing = new Map(stack.children.map((node) => [node.id, node]));
-      const backed = new Set(tabs.map((tab) => this.slot(tab.id)));
+      const backed = new Set([...tabs, ...chatTabs].map((tab) => this.slot(tab.id)));
       for (const id of existing.keys()) {
         if (!backed.has(id)) existing.delete(id);
       }
-      for (const tab of available) {
+      for (const tab of all) {
         const id = this.slot(tab.id);
-        existing.set(id, this.terminalSlot(tab, existing.get(id)));
+        if (tab.chat) {
+          if (!existing.has(id)) existing.set(id, chatTabBlock(id, tab));
+        } else {
+          existing.set(id, this.terminalSlot(tab, existing.get(id)));
+        }
       }
       const children = [...existing.values()];
       if (children.length !== stack.children.length || children.some((child, index) => child !== stack.children[index])) {
@@ -154,14 +171,19 @@ export class GroupTerminals {
         run("layout.set", { layout: tree });
       }
     }
-    return { available, opened };
+    return { available: all, opened };
+  }
+
+  /** Removes one standalone chat tab; the next sync drops its layout block. */
+  closeChat(id) {
+    setShared(CHATS, removeChatTab(shared(CHATS), id));
   }
 
   slot(id) {
     return TERMINAL_STACK + ":" + id;
   }
 
-  /** Resize and select native content without changing the selected main tab. */
+  /** Resize and select the stack child for a terminal or chat tab without changing the selected main tab. */
   show(tab) {
     const tree = layout();
     const stack = groupNode(tree, TERMINAL_STACK);
