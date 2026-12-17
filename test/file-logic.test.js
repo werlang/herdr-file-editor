@@ -7,6 +7,8 @@ import {
   splitPathInfo,
   normalizeTabTarget,
   resolveAbsolutePath,
+  fileManagerFor,
+  fileManagerCommand,
   detectLanguage,
   isMarkdownFile,
   isSvgFile,
@@ -188,6 +190,49 @@ test("resolveAbsolutePath - joins root and relative path safely", () => {
   assert.equal(resolveAbsolutePath(null, "src/main.js"), "src/main.js");
   assert.equal(resolveAbsolutePath("/work/repo", ""), "/work/repo");
   assert.equal(resolveAbsolutePath("/work/repo", null), "/work/repo");
+});
+
+test("fileManagerFor - labels and commands per platform", () => {
+  assert.deepEqual(fileManagerFor("macos"), { label: "Open in Finder", command: "open" });
+  assert.deepEqual(fileManagerFor("windows"), { label: "Open in Explorer", command: "explorer" });
+  assert.deepEqual(fileManagerFor("linux"), { label: "Open in File Manager", command: "xdg-open" });
+  assert.deepEqual(fileManagerFor(undefined), { label: "Open folder", command: "open" });
+});
+
+test("fileManagerCommand - opens folders and reveals files in their folder", () => {
+  // A folder opens itself on every platform.
+  assert.deepEqual(fileManagerCommand("macos", "/work/repo/src", true), {
+    command: "open",
+    args: ["/work/repo/src"],
+  });
+  assert.deepEqual(fileManagerCommand("windows", "C:/work/repo/src", true), {
+    command: "explorer",
+    args: ["C:\\work\\repo\\src"],
+  });
+  assert.deepEqual(fileManagerCommand("linux", "/work/repo/src", true), {
+    command: "xdg-open",
+    args: ["/work/repo/src"],
+  });
+
+  // A file opens its containing folder, selected where the platform supports it.
+  assert.deepEqual(fileManagerCommand("macos", "/work/repo/src/main.js", false), {
+    command: "open",
+    args: ["-R", "/work/repo/src/main.js"],
+  });
+  assert.deepEqual(fileManagerCommand("windows", "C:/work/repo/src/main.js", false), {
+    command: "explorer",
+    args: ["/select,C:\\work\\repo\\src\\main.js"],
+  });
+  assert.deepEqual(fileManagerCommand("linux", "/work/repo/src/main.js", false), {
+    command: "xdg-open",
+    args: ["/work/repo/src"],
+  });
+
+  // A file directly in a root folder falls back to that folder.
+  assert.deepEqual(fileManagerCommand("linux", "/main.js", false), {
+    command: "xdg-open",
+    args: ["/"],
+  });
 });
 
 test("detectLanguage - identifies common languages and special filenames", () => {

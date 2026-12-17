@@ -44,6 +44,8 @@ import {
   splitPathInfo,
   normalizeTabTarget,
   resolveAbsolutePath,
+  fileManagerFor,
+  fileManagerCommand,
   detectLanguage,
   isMarkdownFile,
   isSvgFile,
@@ -5166,6 +5168,36 @@ export default class FileEditor extends View {
   }
 
   /**
+   * Opens a file or folder in the system file manager. A folder opens itself;
+   * a file opens its containing folder, selected where the platform supports
+   * it. Remote workspaces have no local folder to show.
+   *
+   * @param {string} path - Workspace-relative entry path, empty for the root.
+   * @param {boolean} isDir
+   */
+  openInFileManager(path, isDir) {
+    const { label } = fileManagerFor(window()?.platform);
+    if (this.on) {
+      notify({ title: label, body: "This workspace is on another machine.", level: "warning" });
+      return;
+    }
+    const absolutePath = resolveAbsolutePath(this.root, path);
+    if (!absolutePath) {
+      notify({ title: label, body: "This workspace has no folder.", level: "warning" });
+      return;
+    }
+    const { command, args } = fileManagerCommand(window()?.platform, absolutePath, isDir);
+    exec(command, args)
+      .then((result) => {
+        // explorer.exe exits 1 even when it opens the folder.
+        if (result.code !== 0 && command !== "explorer") {
+          notify({ title: label, body: (result.stderr || "").trim() || `exit ${result.code}`, level: "error" });
+        }
+      })
+      .catch(() => notify({ title: label, body: `Could not open ${absolutePath}.`, level: "error" }));
+  }
+
+  /**
    * Plans the right-click menu for a file tree row. The pane root's bubbled
    * press opens it, where `local_position` is already relative to the pane.
    *
@@ -5194,7 +5226,7 @@ export default class FileEditor extends View {
       bounds: event?.bounds,
       zoom: Number(settings()?.zoom) || 1,
       menuWidth: 180,
-      menuHeight: target.dir ? 88 : 164,
+      menuHeight: target.dir ? 112 : 190,
     });
     const menu = { path: target.path, dir: target.dir, x, y, chatInstalled: false };
     this.contextMenu = menu;
@@ -6862,6 +6894,9 @@ export default class FileEditor extends View {
             el.child(item("files-menu-open-pane", "Place in empty pane", "mods/file-editor/file.svg", (cx) => this.openFileTab(menu.path, cx, { permanent: true, native: true })))
           )
           .child(item("files-menu-copy", "Copy path", "mods/file-editor/copy.svg", (cx) => this.copyPathToClipboard(menu.path, menu.dir, cx)))
+          .when(!this.on, (el) => el.child(
+            item("files-menu-finder", fileManagerFor(window()?.platform).label, "mods/file-editor/folder-open.svg", () => this.openInFileManager(menu.path, menu.dir))
+          ))
           .when(canAddToChat, (el) => el.child(
             item("files-menu-chat-context", "Add to chat context", "mods/file-editor/file.svg", (cx) => this.addFileToChat(menu.path, cx))
           ))
@@ -7316,6 +7351,25 @@ export default class FileEditor extends View {
                 .text_color(t.dim)
                 .child(this.root?.split(/[\\/]/).pop() ?? "")
             )
+            .when(!this.on && Boolean(this.root), (el) => el.child(
+              h_flex()
+                .id("files-explorer-folder")
+                .w(20)
+                .h(20)
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .rounded(4)
+                .cursor_pointer()
+                .hover((s) => s.bg(t.hover).text_color(t.foreground))
+                .text_color(t.dim)
+                .tooltip(fileManagerFor(window()?.platform).label)
+                .on_click((_event, cx) => {
+                  cx.stop_propagation();
+                  this.openInFileManager("", true);
+                })
+                .child(svg("mods/file-editor/folder-open.svg").size(12))
+            ))
             .child(
               h_flex()
                 .id("files-explorer-search")

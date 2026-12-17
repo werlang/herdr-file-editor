@@ -84,6 +84,46 @@ export function resolveAbsolutePath(root, relativePath) {
   return cleanRel ? `${cleanRoot}/${cleanRel}` : cleanRoot;
 }
 
+/** The system file manager's label and command for each platform. */
+const FILE_MANAGERS = {
+  macos: { label: "Open in Finder", command: "open" },
+  windows: { label: "Open in Explorer", command: "explorer" },
+  linux: { label: "Open in File Manager", command: "xdg-open" },
+};
+
+/**
+ * Describes how to open a folder in the platform's file manager.
+ *
+ * @param {string | null | undefined} platform
+ * @returns {{ label: string, command: string }}
+ */
+export function fileManagerFor(platform) {
+  return FILE_MANAGERS[platform] ?? { label: "Open folder", command: "open" };
+}
+
+/**
+ * Builds the file-manager command for one tree entry. Folders open themselves;
+ * files open their containing folder, with the file selected where the platform
+ * supports it (`open -R` on macOS, `explorer /select,` on Windows).
+ *
+ * @param {string | null | undefined} platform
+ * @param {string} absolutePath
+ * @param {boolean} isDir
+ * @returns {{ command: string, args: string[] }}
+ */
+export function fileManagerCommand(platform, absolutePath, isDir) {
+  const { command } = fileManagerFor(platform);
+  if (platform === "windows") {
+    const native = absolutePath.replace(/\//g, "\\");
+    return { command, args: [isDir ? native : `/select,${native}`] };
+  }
+  if (!isDir && platform === "macos") return { command, args: ["-R", absolutePath] };
+  // Keep the filesystem root: splitPathInfo drops the leading slash of "/main.js".
+  const slash = absolutePath.lastIndexOf("/");
+  const folder = isDir ? absolutePath : slash > 0 ? absolutePath.slice(0, slash) : slash === 0 ? "/" : absolutePath;
+  return { command, args: [folder] };
+}
+
 /**
  * Language mapping table for EditorState syntax highlighting.
  * @type {Record<string, { language: string, label: string }>}

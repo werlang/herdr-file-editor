@@ -45,7 +45,8 @@ herdr-app do pane.split --direction right --mod file-editor
 - **Git at a glance.** Changed files carry their `A` / `M` / `D` / `U` mark, and every file type has its own colored icon.
 - **Always shows where you are.** The open file is selected, and its folders unfold to reveal it.
 - **Preview tabs, as in VS Code.** One click peeks in a temporary tab; a double click or an edit keeps it. Your tab bar stays short.
-- **Right-click to act.** Open, place in an empty pane, copy path, rename or delete (it asks first).
+- **Right-click to act.** Open, place in an empty pane, copy path, open in Finder or Explorer, rename or delete (it asks first).
+- **Open in Finder or Explorer.** The folder button in the EXPLORER header opens the workspace folder; a row's menu opens that entry — a folder opens itself, a file opens its folder with the file selected on macOS and Windows.
 - **Drag to copy or move.** Drop files from Finder to copy them into a local workspace, or drag entries within the Explorer to move them. A folder row is the destination, a file row uses its parent, and blank space uses the workspace root. Existing items keep their names and contents.
 - **See the drop destination.** An accent outline marks the destination folder or the tree when the destination is the workspace root.
 - **Delete several entries at once.** Use `Cmd`/`Ctrl` + click to toggle entries and `Shift` + click to select a range. Press `Delete` or use **Delete** from a selected row's context menu to review and confirm the batch.
@@ -153,7 +154,7 @@ Regex replacements take `$1` to `$99`, `$0` or `$&` for the whole match, `$$`, `
 
 ## What it runs on your computer
 
-The mod makes no web requests. It runs `git` for file status, `rg` or `grep` for search, and `sh` (PowerShell on Windows) for file work such as image previews, renames and deletes. In a space on another machine these run there, through Herdr. Workspace files change only when you save, replace, rename or delete. Picture preview copies are removed when the tab closes. Mermaid drawings are cached locally for reuse across tabs and sessions.
+The mod makes no web requests. It runs `git` for file status, `rg` or `grep` for search, and `sh` (PowerShell on Windows) for file work such as image previews, renames and deletes. Opening a folder in Finder, Explorer or the Linux file manager runs `open`, `explorer` or `xdg-open` only when you ask. In a space on another machine these run there, through Herdr. Workspace files change only when you save, replace, rename or delete. Picture preview copies are removed when the tab closes. Mermaid drawings are cached locally for reuse across tabs and sessions.
 
 You need the Herdr app and git. [ripgrep](https://github.com/BurntSushi/ripgrep) is optional; it makes search faster and respects `.gitignore`.
 
