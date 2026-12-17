@@ -40,11 +40,13 @@ export class GroupTerminals {
   constructor() {
     this.pending = [];
     this.views = null;
+    this.hasChat = false;
   }
 
   /** Refresh the optional header and chat capabilities together. */
   async probe() {
     const [header, chat] = await Promise.all(["pane-plus", "agent-chat"].map(manifest));
+    this.hasChat = Boolean(chat);
     this.views = {
       header: header?.groupView === true,
       chat: header?.groupViewRows === true && chat?.layoutBlock === true,
@@ -107,7 +109,7 @@ export class GroupTerminals {
     }
     const members = shared(MEMBERS) ?? {};
     const tabs = spaces().flatMap((space) => space.tabs.map((tab) => ({ ...tab, space: space.id })));
-    const chatTabs = (shared(CHATS) ?? []).map((chat) => ({ ...chat, chat: true }));
+    const chatTabs = this.hasChat ? (shared(CHATS) ?? []).map((chat) => ({ ...chat, chat: true })) : [];
     const paneList = panes();
     const next = { ...members };
 
