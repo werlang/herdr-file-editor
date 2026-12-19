@@ -2937,6 +2937,23 @@ export function hasVisibleAgentChat(node, tabPanes = []) {
   return hasVisibleAgentChat(active);
 }
 
+/** How long a tab name that matched no file is left alone before it is looked up again. */
+export const FILE_LOOKUP_RETRY_MS = 30_000;
+
+/**
+ * Checks whether a tab name needs a (new) `git ls-files` lookup. Tabs named
+ * after a chat or a terminal never match a file, so misses must be remembered:
+ * the caller runs several times per second.
+ *
+ * @param {{ path: string | null, at: number } | undefined} cached Last lookup result.
+ * @param {number} now
+ * @returns {boolean}
+ */
+export function shouldLookupFile(cached, now) {
+  if (!cached) return true;
+  return cached.path === null && now - cached.at >= FILE_LOOKUP_RETRY_MS;
+}
+
 /**
  * Checks whether a folder is too broad to watch: the home folder or one that
  * contains it. Watches are recursive, so every app writing there would count.

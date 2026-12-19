@@ -63,6 +63,7 @@ import {
   isFileReadonly,
   readonlyReason,
   shouldReloadWatchedFile,
+  shouldLookupFile,
   isTooBroadToWatch,
   buildSyntaxTheme,
   resolveLocationState,
@@ -4623,18 +4624,20 @@ export default class FileEditor extends View {
     if (activeTab?.name) {
       const candidate = parseTabFileName(activeTab.name);
       if (candidate && !candidate.includes("/")) {
-        if (this.fileLookupCache?.has(candidate)) {
-          const cachedRel = this.fileLookupCache.get(candidate);
-          if (cachedRel) {
-            this.applyActiveFileSelection(cachedRel, cx, triggerNotify);
-            return;
-          }
-        } else if (!this.fileLookupPending?.has(candidate)) {
-          this.fileLookupPending = this.fileLookupPending || new Set();
-          this.fileLookupCache = this.fileLookupCache || new Map();
-          this.fileLookupPending.add(candidate);
+        this.fileLookupPending = this.fileLookupPending || new Set();
+        this.fileLookupCache = this.fileLookupCache || new Map();
+        // Results belong to one folder: the same name can exist in another space.
+        const lookupKey = JSON.stringify([this.on, this.root, candidate]);
+        const cached = this.fileLookupCache.get(lookupKey);
+        if (cached?.path) {
+          this.applyActiveFileSelection(cached.path, cx, triggerNotify);
+          return;
+        }
+        if (shouldLookupFile(cached, Date.now()) && !this.fileLookupPending.has(lookupKey)) {
+          this.fileLookupPending.add(lookupKey);
           const context = this.context;
           cx.spawn(async (cx) => {
+            let path = null;
             try {
               const r = await exec("git", ["ls-files", "-co", "--exclude-standard", `*${candidate}`], {
                 cwd: this.root,
@@ -4643,13 +4646,14 @@ export default class FileEditor extends View {
               if (r?.code === 0 && r.stdout) {
                 const lines = r.stdout.split("\n").map((s) => s.trim()).filter(Boolean);
                 const matched = lines.find((l) => l.endsWith(`/${candidate}`) || l === candidate);
+                path = matched ?? null;
                 if (matched && this.current(context)) {
-                  this.fileLookupCache.set(candidate, matched);
                   this.applyActiveFileSelection(matched, cx, true);
                 }
               }
             } finally {
-              this.fileLookupPending?.delete(candidate);
+              this.fileLookupCache.set(lookupKey, { path, at: Date.now() });
+              this.fileLookupPending.delete(lookupKey);
             }
           });
         }

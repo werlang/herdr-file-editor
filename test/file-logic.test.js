@@ -4,6 +4,8 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
 import {
+  FILE_LOOKUP_RETRY_MS,
+  shouldLookupFile,
   isTooBroadToWatch,
   splitPathInfo,
   normalizeTabTarget,
@@ -2335,6 +2337,13 @@ test("file context requires a visible Agent Chat pane or layout block", () => {
   assert.equal(hasVisibleAgentChat({ ...stack, active: "chat", children: [terminal, { ...chat, hidden: true }] }), false);
   assert.equal(hasVisibleAgentChat(null, [{ mod: "agent-chat" }]), true);
   assert.equal(hasVisibleAgentChat(null, [{ mod: "agent-chat" }, { terminal: "t1", zoomed: true }]), false);
+});
+
+test("shouldLookupFile remembers misses and retries them only after the delay", () => {
+  assert.equal(shouldLookupFile(undefined, 1000), true);
+  assert.equal(shouldLookupFile({ path: null, at: 1000 }, 1250), false);
+  assert.equal(shouldLookupFile({ path: null, at: 1000 }, 1000 + FILE_LOOKUP_RETRY_MS), true);
+  assert.equal(shouldLookupFile({ path: "src/a.js", at: 0 }, 10 * FILE_LOOKUP_RETRY_MS), false);
 });
 
 test("isTooBroadToWatch rejects the home folder and its parents only", () => {
