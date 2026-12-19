@@ -4,6 +4,7 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
 import {
+  isTooBroadToWatch,
   splitPathInfo,
   normalizeTabTarget,
   resolveAbsolutePath,
@@ -2334,4 +2335,14 @@ test("file context requires a visible Agent Chat pane or layout block", () => {
   assert.equal(hasVisibleAgentChat({ ...stack, active: "chat", children: [terminal, { ...chat, hidden: true }] }), false);
   assert.equal(hasVisibleAgentChat(null, [{ mod: "agent-chat" }]), true);
   assert.equal(hasVisibleAgentChat(null, [{ mod: "agent-chat" }, { terminal: "t1", zoomed: true }]), false);
+});
+
+test("isTooBroadToWatch rejects the home folder and its parents only", () => {
+  for (const root of ["/Users/me", "/Users/me/", "/Users", "/"]) {
+    assert.equal(isTooBroadToWatch(root, "/Users/me"), true, root);
+  }
+  for (const root of ["/Users/me/code", "/Users/me2", "/Users/m", "/opt/app", null]) {
+    assert.equal(isTooBroadToWatch(root, "/Users/me"), false, String(root));
+  }
+  assert.equal(isTooBroadToWatch("/Users/me", null), false);
 });

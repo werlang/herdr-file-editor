@@ -2936,3 +2936,17 @@ export function hasVisibleAgentChat(node, tabPanes = []) {
     ?? children.find((child) => !child.hidden);
   return hasVisibleAgentChat(active);
 }
+
+/**
+ * Checks whether a folder is too broad to watch: the home folder or one that
+ * contains it. Watches are recursive, so every app writing there would count.
+ *
+ * @param {string | null | undefined} root
+ * @param {string | null | undefined} homeDir
+ * @returns {boolean}
+ */
+export function isTooBroadToWatch(root, homeDir) {
+  if (!root || !homeDir) return false;
+  const normalize = (path) => path.replace(/\\/g, "/").replace(/\/+$/, "");
+  return `${normalize(homeDir)}/`.startsWith(`${normalize(root)}/`);
+}

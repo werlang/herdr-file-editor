@@ -25,6 +25,7 @@ import {
   panes,
   focused,
   appHome,
+  home,
   exec,
   readTextFile,
   watchFolder,
@@ -62,6 +63,7 @@ import {
   isFileReadonly,
   readonlyReason,
   shouldReloadWatchedFile,
+  isTooBroadToWatch,
   buildSyntaxTheme,
   resolveLocationState,
   resolveFileTab,
@@ -281,6 +283,8 @@ const PER_FOLDER = 500;
 const TOTAL = 5000;
 // GPUI 0.1.18 projects Finder drag updates as pressed mouse moves without an exit callback.
 const FILE_DROP_HOVER_TIMEOUT_MS = 1500;
+/** Groups bursts of file changes into one tree refresh. */
+const WATCH_SETTLE_MS = 500;
 
 /** Height of the file tab's header toolbar, in pixels. */
 const HEADER_HEIGHT = 38;
@@ -2064,7 +2068,8 @@ export default class FileEditor extends View {
    * @param {import("gpui-kit").ViewContext} cx
    */
   watchTab(root, cx) {
-    if (this.on || !root || this.watched === root) return;
+    // The 1.5s disk check still covers a file opened from the home folder.
+    if (this.on || !root || this.watched === root || isTooBroadToWatch(root, home())) return;
     this.watched = root;
     const token = (this.watchToken = {});
     cx.spawn(async (cx) => {
@@ -4670,7 +4675,8 @@ export default class FileEditor extends View {
    * @param {import("gpui-kit").ViewContext} cx
    */
   watch(root, cx) {
-    if (this.on || this.watched === root) return;
+    // The 10s refresh still covers the home folder.
+    if (this.on || this.watched === root || isTooBroadToWatch(root, home())) return;
     this.watched = root;
     const token = (this.watchToken = {});
     const context = this.context;
@@ -4678,6 +4684,8 @@ export default class FileEditor extends View {
       try {
         while (this.watchToken === token && this.context === context && !this.closed) {
           await watchFolder(root);
+          // Wait before refreshing, so changes made meanwhile are included.
+          await new Promise((resolve) => cx.timer.after(WATCH_SETTLE_MS, resolve));
           if (this.watchToken === token && this.current(context) && !this.closed) {
             this.refresh(cx);
           }
